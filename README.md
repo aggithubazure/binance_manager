@@ -16,6 +16,8 @@ Phase 3 (done): WebSocket hub `/ws/futures/{account_id}` (mark price + funding, 
 
 Phase 4 (done): frontend wired to REST + WS (see [Frontend (phase 4)](#frontend-phase-4)).
 
+Android (standalone): a native Kotlin/Compose app in [`android/`](android/README.md) that talks directly to Binance Futures (no server) and stores API keys locally, encrypted with the Android Keystore.
+
 ## Run with Docker
 
 ```bash

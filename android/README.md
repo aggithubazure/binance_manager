@@ -1,0 +1,96 @@
+# Binance Manager – Android (độc lập)
+
+Ứng dụng Android native (Kotlin + Jetpack Compose, Material 3, giao diện tiếng Việt, dark vàng/đen) để quản lý và giao dịch **Binance Futures USDⓈ-M**.
+
+**Không cần server.** Ứng dụng gọi trực tiếp REST `https://fapi.binance.com` (Testnet: `https://testnet.binancefuture.com`), ký HMAC-SHA256 ngay trên điện thoại và kết nối trực tiếp WebSocket Binance (`!markPrice@arr@1s`, user data stream với listenKey + keepalive 30 phút + tự reconnect backoff). API key/secret chỉ lưu cục bộ trên máy.
+
+## Chức năng
+
+| Tab | Nội dung |
+| --- | --- |
+| Terminal | Chọn symbol; giá mark/funding realtime; nến (1m/5m/15m/1H/4H/1D, vuốt/zoom) với đường giá, entry, liq, TP, SL; đặt LIMIT / MARKET / STOP / STOP_MARKET / TRAILING_STOP_MARKET (reduceOnly, positionSide); khối lượng theo USDT hoặc coin; thanh % số dư; TP/SL kèm theo (MARK/CONTRACT); đòn bẩy, Cross/Isolated, One-Way/Hedge |
+| Vị thế | Positions (entry, mark, liq, PnL/ROI, margin, notional) với sửa TP/SL (hủy TP/SL closePosition cũ rồi đặt mới), đóng Market 100%, đóng Limit theo %, đóng tất cả, nạp/rút margin isolated; Open Orders (amount coin và ≈ USDT) với sửa giá/khối lượng, hủy 1 lệnh, hủy tất cả. Cập nhật realtime qua user data stream |
+| Dashboard | Wallet / Margin / Available / Unrealized PnL / Margin Ratio; biểu đồ PnL + PnL Calendar (từ `/fapi/v1/income`); History (orders / trades / funding) |
+| Key | Thêm / đổi tên / bật-tắt / xóa key (Mainnet/Testnet), Test Connection (`/fapi/v2/account`, kiểm tra `canTrade`), chuyển tài khoản |
+| Cài đặt | Khóa app bằng sinh trắc học/PIN, xác thực trước khi đặt lệnh, FLAG_SECURE ở tab Key, xác nhận lệnh, xem Audit log |
+
+Nghiệp vụ được port từ `backend/` của repo: làm tròn tickSize/stepSize bằng `BigDecimal` (làm tròn xuống), kiểm tra minQty/minNotional, đồng bộ thời gian khi gặp `-1021`, bảng dịch lỗi Binance sang tiếng Việt, logic TP/SL.
+
+## Cấu trúc
+
+```
+android/
+  app/src/main/java/com/binancemanager/futures/
+    binance/   BinanceClient (OkHttp, ký HMAC), Rules (tick/step), Errors (tiếng Việt), TimeSync
+    account/   AccountRepository, lưu key mã hóa
+    crypto/    SecretCipher + Android Keystore (AES-256-GCM, key không xuất được)
+    domain/    FuturesService, TP/SL, PnL, models
+    ws/        Market stream + user data stream, chuẩn hóa event, reconnect
+    audit/     Room (audit log, không chứa secret)
+    settings/  DataStore
+    data/      TradingStore (state realtime), KeyManager, Authenticator (BiometricPrompt)
+    di/        Koin
+    ui/        Compose: terminal, positions, dashboard, keys, settings
+  app/src/test/ unit test JVM (56 test)
+```
+
+## Build
+
+Yêu cầu: JDK 17, Android SDK (platform 35, build-tools 35.0.0). Tạo `android/local.properties` (đã được git-ignore):
+
+```
+sdk.dir=C\:\\path\\to\\Android\\sdk
+```
+
+```bash
+cd android
+./gradlew assembleDebug     # APK: app/build/outputs/apk/debug/app-debug.apk
+./gradlew test              # unit test JVM
+./gradlew lint
+```
+
+(Windows: `gradlew.bat`, cần đặt `JAVA_HOME` trỏ tới JDK 17.)
+
+## Cài APK
+
+1. Copy `app-debug.apk` vào điện thoại (Android 8.0+ / API 26+), hoặc `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
+2. Cho phép "Cài ứng dụng từ nguồn không rõ" nếu cài thủ công.
+
+## Thử với key Testnet
+
+1. Vào <https://testnet.binancefuture.com>, đăng nhập và tạo API Key / Secret (Futures Testnet).
+2. Trong app: tab **Key** → **+ Thêm API Key** → chọn **Testnet**, dán key và secret → **Lưu**.
+3. Bấm **Test** để kiểm tra kết nối và quyền `canTrade`, sau đó **Dùng** để chọn tài khoản.
+4. Qua tab **Terminal**, đặt thử lệnh nhỏ; theo dõi ở tab **Vị thế**.
+
+## Bảo mật
+
+- API key/secret được mã hóa bằng Android Keystore (AES-256-GCM, key không xuất được khỏi phần cứng/TEE nếu thiết bị hỗ trợ), chỉ lưu trên máy. Secret không bao giờ được log, không hiển thị lại; UI chỉ hiện key đã che (`vmPU...8k9L`).
+- `allowBackup=false` và data-extraction rules loại trừ toàn bộ dữ liệu app khỏi backup/chuyển máy; chỉ cho phép HTTPS (network security config, không cleartext).
+- Tùy chọn: khóa app bằng sinh trắc học/PIN thiết bị, xác thực trước khi đặt lệnh, chặn chụp màn hình ở tab Key.
+- **Khi tạo API key trên Binance: chỉ bật quyền Enable Futures, TẮT Enable Withdrawals, và giới hạn IP nếu có thể.**
+- Không commit key thật vào repo. Điện thoại bị root/malware vẫn có thể là rủi ro; hãy dùng khóa màn hình.
+- Giao dịch futures có đòn bẩy, rủi ro cao. Hãy thử Testnet trước khi dùng Mainnet.
+
+## Ký bản release
+
+Tạo keystore (một lần) và file `android/keystore.properties` (đã git-ignore):
+
+```
+storeFile=release.jks
+storePassword=...
+keyAlias=binance-manager
+keyPassword=...
+```
+
+```bash
+keytool -genkeypair -v -keystore android/release.jks -alias binance-manager -keyalg RSA -keysize 2048 -validity 10000
+cd android && ./gradlew assembleRelease   # app/build/outputs/apk/release/
+```
+
+Không có `keystore.properties` thì bản release không được ký.
+
+## Chưa kiểm chứng
+
+- Chưa chạy trên thiết bị thật / emulator có tăng tốc; chưa thử với Binance thật (Mainnet hoặc Testnet): các luồng đặt lệnh, WebSocket, Keystore và BiometricPrompt chỉ được kiểm tra bằng unit test JVM (HMAC với test vector công khai của Binance, làm tròn, TP/SL, dịch lỗi, chuẩn hóa WS, mã hóa key qua interface) và biên dịch/lint.
+- Giao diện chưa được kiểm tra trực quan trên màn hình thật.
