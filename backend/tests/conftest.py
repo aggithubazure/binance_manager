@@ -23,6 +23,8 @@ def make_settings(db_path: str, **overrides) -> Settings:
         admin_username=ADMIN_USERNAME,
         admin_password=ADMIN_PASSWORD,
         cors_origins="http://localhost:3000",
+        exchange_info_load_on_startup=False,
+        exchange_info_refresh_seconds=0,
     )
     values.update(overrides)
     return Settings(_env_file=None, **values)

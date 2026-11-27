@@ -1,27 +1,18 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import add_audit
-from app.binance.client import BinanceAPIError, BinanceFuturesClient, BinanceNetworkError
-from app.config import Settings
+from app.binance.client import BinanceAPIError, BinanceNetworkError
 from app.db import utcnow
-from app.deps import get_app_settings, get_current_user, get_secret_box, get_session
+from app.deps import get_current_user, get_secret_box, get_session, make_binance_client
 from app.models import BinanceAccount
 from app.schemas import AccountCreate, AccountOut, AccountUpdate, ConnectionTestResult
 from app.security import CryptoError, SecretBox, mask_api_key
 
 router = APIRouter(prefix="/api/accounts", tags=["accounts"], dependencies=[Depends(get_current_user)])
-
-BINANCE_HINTS = {
-    -2014: "API key format is invalid.",
-    -2015: "Invalid API key, IP not whitelisted, or missing Futures permission.",
-    -2008: "Invalid API key.",
-    -1021: "Server clock is out of sync with Binance (timestamp outside recvWindow).",
-    -1022: "Invalid signature (check the API secret).",
-}
 
 
 def to_out(account: BinanceAccount, box: SecretBox) -> AccountOut:
@@ -137,19 +128,12 @@ async def delete_account(
 @router.post("/{account_id}/test", response_model=ConnectionTestResult)
 async def test_connection(
     account_id: uuid.UUID,
+    request: Request,
     session: AsyncSession = Depends(get_session),
-    box: SecretBox = Depends(get_secret_box),
-    settings: Settings = Depends(get_app_settings),
 ) -> ConnectionTestResult:
     account = await _get_or_404(session, account_id)
     try:
-        client = BinanceFuturesClient(
-            settings.binance_base_url(account.is_testnet),
-            box.decrypt(account.api_key_encrypted),
-            box.decrypt(account.api_secret_encrypted),
-            recv_window_ms=settings.binance_recv_window_ms,
-            timeout=settings.binance_timeout_seconds,
-        )
+        client = make_binance_client(request, account)
     except CryptoError as exc:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(exc))
 
@@ -157,11 +141,9 @@ async def test_connection(
     try:
         info = await client.get_account()
     except BinanceAPIError as exc:
-        hint = BINANCE_HINTS.get(exc.code or 0)
-        message = f"{hint} (Binance: {exc.msg})" if hint else f"Binance rejected the request: {exc.msg or exc.status_code}"
-        result = ConnectionTestResult(ok=False, message=message, binance_code=exc.code)
+        result = ConnectionTestResult(ok=False, message=exc.user_message, binance_code=exc.code)
     except BinanceNetworkError as exc:
-        result = ConnectionTestResult(ok=False, message=str(exc))
+        result = ConnectionTestResult(ok=False, message=exc.user_message)
     else:
         can_trade = bool(info.get("canTrade")) if isinstance(info, dict) else False
         account.last_verified_at = utcnow()

@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     binance_testnet_url: str = "https://testnet.binancefuture.com"
     binance_recv_window_ms: int = 5000
     binance_timeout_seconds: float = 10.0
+    binance_max_connections: int = 50
+    exchange_info_load_on_startup: bool = True
+    exchange_info_refresh_seconds: int = 3600
 
     @field_validator("secret_key")
     @classmethod

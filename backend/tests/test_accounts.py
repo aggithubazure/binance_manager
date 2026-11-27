@@ -171,7 +171,7 @@ async def test_connection_binance_error_is_reported_and_not_verified(app, client
     resp = await client.post(f"/api/accounts/{acc['id']}/test", headers=auth_headers)
     assert resp.status_code == 200
     body = resp.json()
-    assert body["ok"] is False and body["binance_code"] == -2015 and "whitelisted" in body["message"]
+    assert body["ok"] is False and body["binance_code"] == -2015 and "whitelist" in body["message"]
     assert (await client.get("/api/accounts", headers=auth_headers)).json()[0]["last_verified_at"] is None
     audits = await all_audits(app)
     assert audits[-1].action == "ACCOUNT_TEST" and audits[-1].status == "failed"
