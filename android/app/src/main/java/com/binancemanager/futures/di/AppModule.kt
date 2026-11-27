@@ -1,0 +1,72 @@
+package com.binancemanager.futures.di
+
+import androidx.room.Room
+import com.binancemanager.futures.account.AccountRepository
+import com.binancemanager.futures.account.AccountStorage
+import com.binancemanager.futures.account.FileRulesStore
+import com.binancemanager.futures.account.PrefsAccountStorage
+import com.binancemanager.futures.audit.AuditDatabase
+import com.binancemanager.futures.audit.AuditSink
+import com.binancemanager.futures.audit.RoomAuditSink
+import com.binancemanager.futures.binance.BinanceClient
+import com.binancemanager.futures.binance.ExchangeInfoRepository
+import com.binancemanager.futures.binance.RulesStore
+import com.binancemanager.futures.binance.TimeSync
+import com.binancemanager.futures.binance.defaultOkHttp
+import com.binancemanager.futures.crypto.KeystoreKeys
+import com.binancemanager.futures.crypto.SecretCipher
+import com.binancemanager.futures.data.Authenticator
+import com.binancemanager.futures.data.KeyManager
+import com.binancemanager.futures.data.TradingStore
+import com.binancemanager.futures.data.UiBus
+import com.binancemanager.futures.settings.SettingsRepository
+import com.binancemanager.futures.ui.dashboard.DashboardViewModel
+import com.binancemanager.futures.ui.keys.KeysViewModel
+import com.binancemanager.futures.ui.positions.PositionsViewModel
+import com.binancemanager.futures.ui.settings.SettingsViewModel
+import com.binancemanager.futures.ui.terminal.TerminalViewModel
+import com.binancemanager.futures.ws.LiveFeed
+import com.binancemanager.futures.ws.OkHttpSocketConnector
+import com.binancemanager.futures.ws.SocketConnector
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import okhttp3.OkHttpClient
+import org.koin.android.ext.koin.androidContext
+import org.koin.core.module.dsl.viewModel
+import org.koin.dsl.module
+
+val appModule = module {
+    single<CoroutineScope> { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
+    single<OkHttpClient> { defaultOkHttp() }
+    single { TimeSync() }
+    single<SecretCipher> { KeystoreKeys.cipher("binance_manager_accounts_v1") }
+    single<AccountStorage> { PrefsAccountStorage(androidContext()) }
+    single { AccountRepository(get(), get()) }
+    single { SettingsRepository(androidContext()) }
+    single { UiBus() }
+    single { Authenticator(androidContext()) }
+
+    single {
+        Room.databaseBuilder(androidContext(), AuditDatabase::class.java, "audit.db").build()
+    }
+    single { get<AuditDatabase>().dao() }
+    single<AuditSink> { RoomAuditSink(get()) }
+
+    single<RulesStore> { FileRulesStore(androidContext().filesDir) }
+    single {
+        val http = get<OkHttpClient>()
+        val sync = get<TimeSync>()
+        ExchangeInfoRepository({ env -> BinanceClient(http, env.restUrl, null, sync) }, get())
+    }
+    single<SocketConnector> { OkHttpSocketConnector(get()) }
+    single { LiveFeed(get(), get()) }
+    single { KeyManager(get(), get(), get(), get(), get()) }
+    single { TradingStore(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+
+    viewModel { TerminalViewModel(get(), get()) }
+    viewModel { PositionsViewModel(get()) }
+    viewModel { DashboardViewModel(get()) }
+    viewModel { KeysViewModel(get(), get(), get()) }
+    viewModel { SettingsViewModel(get(), get(), get(), get()) }
+}
