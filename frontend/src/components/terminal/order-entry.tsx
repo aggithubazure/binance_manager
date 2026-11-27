@@ -150,7 +150,7 @@ export function OrderEntry() {
         </button>
       </div>
 
-      <div className="flex gap-3.5 overflow-x-auto border-b border-line" data-od-id="order-types" role="tablist">
+      <div className="flex gap-3.5 overflow-x-auto border-b border-line [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" data-od-id="order-types" role="tablist">
         {OT.map((t) => (
           <button
             key={t}

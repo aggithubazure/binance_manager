@@ -10,7 +10,11 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { TerminalChart } from "./chart";
 import { BottomPanel } from "./bottom-panel";
 import { OrderEntry } from "./order-entry";
+import { Splitter, usePersistedSize } from "./splitter";
 import { Seg } from "@/components/ui/field";
+
+const ORDER_W = 336, ORDER_MIN = 280, ORDER_MAX = 560;
+const BOTTOM_H = 300, BOTTOM_MIN = 120;
 
 function Tk({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -126,9 +130,18 @@ function Countdown({ next }: { next: number }) {
 
 export function TerminalPage() {
   const [tf, setTf] = useState("15m");
+  const [ow, setOw, saveOw] = usePersistedSize("term.orderW", ORDER_W);
+  const [bh, setBh, saveBh] = usePersistedSize("term.bottomH", BOTTOM_H);
   return (
-    <div className="grid h-full grid-cols-[minmax(0,1fr)_336px] gap-px bg-line max-[1180px]:h-auto max-[1180px]:grid-cols-1" data-od-id="terminal">
-      <div className="grid min-w-0 grid-rows-[auto_minmax(220px,1fr)_300px] gap-px bg-line max-[1180px]:grid-rows-[auto_340px_320px] [&>*]:min-h-0 [&>*]:min-w-0 [&>*]:bg-panel">
+    <div
+      className="relative grid h-full grid-cols-[minmax(0,1fr)_var(--ow)] gap-px bg-line max-[1180px]:h-auto max-[1180px]:grid-cols-1"
+      style={{ "--ow": `${ow}px` } as React.CSSProperties}
+      data-od-id="terminal"
+    >
+      <div
+        className="relative grid min-w-0 grid-rows-[auto_minmax(220px,1fr)_var(--bh)] gap-px bg-line max-[1180px]:grid-rows-[auto_340px_320px] [&>*]:min-h-0 [&>*]:min-w-0 [&>*]:bg-panel"
+        style={{ "--bh": `${bh}px` } as React.CSSProperties}
+      >
         <Ticker />
         <div className="flex flex-col" data-od-id="chart-area">
           <div className="flex items-center gap-1.5 border-b border-line px-3 py-1.5">
@@ -138,8 +151,33 @@ export function TerminalPage() {
           <TerminalChart tf={tf} />
         </div>
         <BottomPanel />
+        <Splitter
+          orientation="horizontal"
+          label="Đổi chiều cao panel Positions / Orders"
+          value={bh}
+          onChange={setBh}
+          onCommit={saveBh}
+          min={BOTTOM_MIN}
+          max={(h) => Math.floor(h * 0.7)}
+          def={BOTTOM_H}
+          className="inset-x-0"
+          style={{ bottom: `${bh - 4}px` }}
+        />
       </div>
       <OrderEntry />
+      <Splitter
+        orientation="vertical"
+        label="Đổi độ rộng cột Order Entry"
+        value={ow}
+        onChange={setOw}
+        onCommit={saveOw}
+        min={ORDER_MIN}
+        max={(w) => Math.min(ORDER_MAX, Math.floor(w * 0.6))}
+        def={ORDER_W}
+        className="inset-y-0"
+        style={{ right: `${ow - 4}px` }}
+      />
     </div>
   );
 }
+
