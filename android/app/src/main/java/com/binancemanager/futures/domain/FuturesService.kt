@@ -1,0 +1,496 @@
+package com.binancemanager.futures.domain
+
+import com.binancemanager.futures.account.Env
+import com.binancemanager.futures.audit.AuditRecord
+import com.binancemanager.futures.audit.AuditSink
+import com.binancemanager.futures.binance.BinanceApiException
+import com.binancemanager.futures.binance.BinanceClient
+import com.binancemanager.futures.binance.BinanceErrors
+import com.binancemanager.futures.binance.BinanceException
+import com.binancemanager.futures.binance.ExchangeInfoRepository
+import com.binancemanager.futures.binance.OrderValidationException
+import com.binancemanager.futures.binance.arr
+import com.binancemanager.futures.binance.bool
+import com.binancemanager.futures.binance.checkMinNotional
+import com.binancemanager.futures.binance.fmt
+import com.binancemanager.futures.binance.jsonOf
+import com.binancemanager.futures.binance.lng
+import com.binancemanager.futures.binance.normalizePrice
+import com.binancemanager.futures.binance.normalizeQuantity
+import com.binancemanager.futures.binance.obj
+import com.binancemanager.futures.binance.quoteToQuantity
+import com.binancemanager.futures.binance.str
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import java.math.BigDecimal
+
+val MARKET_LOT_TYPES = setOf("MARKET", "STOP_MARKET", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET")
+val LIMIT_TIF_TYPES = setOf("LIMIT", "STOP", "TAKE_PROFIT")
+
+data class TpSlSpec(val stopPrice: BigDecimal, val workingType: String = "MARK_PRICE", val priceProtect: Boolean? = null)
+
+data class OrderRequest(
+    val symbol: String,
+    val side: String,
+    val type: String,
+    val quantity: BigDecimal? = null,
+    val quoteAmount: BigDecimal? = null,
+    val price: BigDecimal? = null,
+    val stopPrice: BigDecimal? = null,
+    val timeInForce: String? = null,
+    val reduceOnly: Boolean? = null,
+    val positionSide: String? = null,
+    val closePosition: Boolean? = null,
+    val workingType: String? = null,
+    val priceProtect: Boolean? = null,
+    val activationPrice: BigDecimal? = null,
+    val callbackRate: BigDecimal? = null,
+    val takeProfit: TpSlSpec? = null,
+    val stopLoss: TpSlSpec? = null,
+) {
+    /** Local shape validation (mirrors the backend schema); throws a Vietnamese message. */
+    fun validateShape() {
+        fun bad(msg: String): Nothing = throw OrderValidationException(msg, "INVALID_REQUEST")
+        if (closePosition == true) {
+            if (type != "STOP_MARKET" && type != "TAKE_PROFIT_MARKET") bad("closePosition chỉ dùng được với STOP_MARKET / TAKE_PROFIT_MARKET")
+            if (quantity != null || quoteAmount != null || reduceOnly == true) bad("closePosition không đi kèm khối lượng/reduceOnly")
+        } else if ((quantity == null) == (quoteAmount == null)) {
+            bad("Hãy nhập khối lượng (coin hoặc USDT).")
+        }
+        if (type in setOf("LIMIT", "STOP", "TAKE_PROFIT") && price == null) bad("Lệnh $type cần giá.")
+        if (type in setOf("STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET") && stopPrice == null) bad("Lệnh $type cần giá kích hoạt.")
+        if (type == "TRAILING_STOP_MARKET") {
+            val cb = callbackRate ?: bad("Lệnh TRAILING_STOP_MARKET cần callback rate (0.1 - 5).")
+            if (cb < BigDecimal("0.1") || cb > BigDecimal(5)) bad("Callback rate phải trong khoảng 0.1% - 5%.")
+        }
+        if (type == "MARKET" && (price != null || stopPrice != null)) bad("Lệnh MARKET không nhận giá/giá kích hoạt.")
+        if ((takeProfit != null || stopLoss != null) &&
+            (reduceOnly == true || closePosition == true || type in setOf("STOP_MARKET", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"))
+        ) {
+            bad("TP/SL đi kèm chỉ áp dụng cho lệnh mở vị thế.")
+        }
+    }
+}
+
+data class TpSlRequest(
+    val symbol: String,
+    val positionSide: String? = null,
+    val takeProfit: TpSlSpec? = null,
+    val stopLoss: TpSlSpec? = null,
+    val cancelTakeProfit: Boolean = false,
+    val cancelStopLoss: Boolean = false,
+)
+
+data class ClosePositionRequest(
+    val symbol: String,
+    val positionSide: String? = null,
+    val type: String = "MARKET",
+    val percent: BigDecimal = BigDecimal(100),
+    val price: BigDecimal? = null,
+)
+
+data class PlaceOrderResult(
+    val order: JsonObject,
+    val quantity: BigDecimal?,
+    val price: BigDecimal?,
+    val stopPrice: BigDecimal?,
+    val takeProfit: JsonObject? = null,
+    val stopLoss: JsonObject? = null,
+    val takeProfitError: String? = null,
+    val stopLossError: String? = null,
+)
+
+data class SymbolConfig(val symbol: String, val leverage: Int?, val marginType: String?)
+
+data class BulkResult(val total: Int, val succeeded: Int, val failed: Int, val errors: List<String>)
+
+/** Futures operations for one account, talking to Binance directly. Every state change is audited locally. */
+class FuturesService(
+    private val accountId: String,
+    private val accountName: String,
+    val env: Env,
+    private val client: BinanceClient,
+    private val rules: ExchangeInfoRepository,
+    private val audit: AuditSink,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    // --- audit -------------------------------------------------------------------------------
+
+    private suspend fun <T> audited(
+        action: String,
+        symbol: String?,
+        payload: Map<String, Any?>,
+        okCodes: Set<Int> = emptySet(),
+        summary: (T) -> Any? = { null },
+        call: suspend () -> T,
+    ): T? {
+        val result = try {
+            call()
+        } catch (e: BinanceApiException) {
+            if (e.code in okCodes) {
+                record(action, symbol, "success", payload + mapOf("no_change" to true, "binance_code" to e.code), null)
+                return null
+            }
+            record(action, symbol, "failed", payload + mapOf("binance_code" to e.code), e.userMessage)
+            throw e
+        } catch (e: BinanceException) {
+            record(action, symbol, "failed", payload, e.userMessage)
+            throw e
+        }
+        record(action, symbol, "success", payload + mapOf("result" to summary(result)), null)
+        return result
+    }
+
+    private suspend fun record(action: String, symbol: String?, status: String, payload: Map<String, Any?>, error: String?) {
+        runCatching { audit.record(AuditRecord(accountId, accountName, action, symbol, status, jsonOf(payload), error)) }
+    }
+
+    private fun orderSummary(o: JsonElement): Any? {
+        val obj = o as? JsonObject ?: return null
+        val keys = listOf("orderId", "symbol", "side", "type", "status", "origQty", "executedQty", "price", "avgPrice", "stopPrice")
+        return obj.filterKeys { it in keys }
+    }
+
+    // --- read models -------------------------------------------------------------------------
+
+    suspend fun balance(): Balance = parseBalance(client.account().obj())
+
+    suspend fun accountCanTrade(): Boolean = client.account().obj().bool("canTrade")
+
+    suspend fun openOrders(symbol: String? = null): List<OpenOrder> = parseOpenOrders(client.openOrders(symbol))
+
+    suspend fun positions(symbol: String? = null, openOrders: List<OpenOrder>? = null): List<Position> = coroutineScope {
+        val risk = async { client.positionRisk(symbol) }
+        val orders = openOrders ?: async { openOrders(symbol) }.await()
+        parsePositions(risk.await(), orders)
+    }
+
+    suspend fun symbolConfig(symbol: String): SymbolConfig {
+        val row = client.positionRisk(symbol).arr().map { it.obj() }.firstOrNull { it.str("symbol") == symbol }
+            ?: return SymbolConfig(symbol, null, null)
+        return SymbolConfig(
+            symbol,
+            row.str("leverage")?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 },
+            row.str("marginType")?.uppercase()?.takeIf { it.isNotEmpty() },
+        )
+    }
+
+    suspend fun dualSidePosition(): Boolean = client.signedGet("/fapi/v1/positionSide/dual").obj().bool("dualSidePosition")
+
+    suspend fun klines(symbol: String, interval: String, limit: Int = 300): List<Candle> = parseCandles(client.klines(symbol, interval, limit))
+
+    suspend fun pnlHistory(days: Int, tzOffsetMinutes: Int, symbol: String? = null): PnlHistory {
+        val now = clock()
+        val start = pnlStartMs(days, tzOffsetMinutes, now)
+        val batches = coroutineScope { INCOME_TYPES.map { t -> async { income(t, start, now, symbol) } }.awaitAll() }
+        return buildPnlHistory(INCOME_TYPES.zip(batches).toMap(), days, tzOffsetMinutes, now)
+    }
+
+    private suspend fun income(type: String, startMs: Long, endMs: Long, symbol: String?): List<JsonObject> {
+        val rows = ArrayList<JsonObject>()
+        var cursor = startMs
+        repeat(INCOME_MAX_PAGES) {
+            val page = client.signedGet(
+                "/fapi/v1/income",
+                mapOf("incomeType" to type, "symbol" to symbol, "startTime" to cursor, "endTime" to endMs, "limit" to INCOME_PAGE_LIMIT),
+            ).arr().map { it.obj() }
+            rows += page
+            if (page.size < INCOME_PAGE_LIMIT) return rows
+            cursor = page.maxOf { it.lng("time") } + 1
+        }
+        return rows
+    }
+
+    suspend fun historyOrders(symbol: String, limit: Int = 100): List<JsonObject> =
+        client.signedGet("/fapi/v1/allOrders", mapOf("symbol" to symbol, "limit" to limit)).arr().map { it.obj() }
+            .sortedByDescending { it.lng("time") }
+
+    suspend fun historyTrades(symbol: String, days: Int = 7, limit: Int = 100): List<JsonObject> {
+        // userTrades only accepts a window of at most 7 days
+        val start = clock() - days.coerceAtMost(7) * 86_400_000L
+        return client.signedGet("/fapi/v1/userTrades", mapOf("symbol" to symbol, "startTime" to start, "limit" to limit))
+            .arr().map { it.obj() }.sortedByDescending { it.lng("time") }
+    }
+
+    suspend fun historyFunding(days: Int = 30, symbol: String? = null): List<JsonObject> {
+        val end = clock()
+        return income(INCOME_FUNDING, end - days * 86_400_000L, end, symbol).sortedByDescending { it.lng("time") }
+    }
+
+    // --- account settings --------------------------------------------------------------------
+
+    suspend fun setLeverage(symbol: String, leverage: Int) {
+        require(leverage in 1..125) { "Đòn bẩy phải trong khoảng 1-125." }
+        audited("LEVERAGE_CHANGE", symbol, mapOf("leverage" to leverage)) {
+            client.signedPost("/fapi/v1/leverage", mapOf("symbol" to symbol, "leverage" to leverage))
+        }
+    }
+
+    /** @return true if the margin type actually changed. */
+    suspend fun setMarginType(symbol: String, marginType: String): Boolean =
+        audited("MARGIN_TYPE_CHANGE", symbol, mapOf("margin_type" to marginType), okCodes = setOf(-4046)) {
+            client.signedPost("/fapi/v1/marginType", mapOf("symbol" to symbol, "marginType" to marginType))
+        } != null
+
+    suspend fun setPositionMode(dual: Boolean): Boolean =
+        audited("POSITION_MODE_CHANGE", null, mapOf("dual_side_position" to dual), okCodes = setOf(-4059)) {
+            client.signedPost("/fapi/v1/positionSide/dual", mapOf("dualSidePosition" to dual))
+        } != null
+
+    suspend fun adjustPositionMargin(symbol: String, amount: BigDecimal, add: Boolean, positionSide: String?) {
+        if (amount.signum() <= 0) throw OrderValidationException("Số tiền margin phải lớn hơn 0.", "INVALID_AMOUNT")
+        val params = mapOf(
+            "symbol" to symbol,
+            "amount" to amount,
+            "type" to if (add) 1 else 2,
+            "positionSide" to positionSide?.takeIf { it == "LONG" || it == "SHORT" },
+        )
+        audited("POSITION_MARGIN_CHANGE", symbol, mapOf("action" to if (add) "add" else "reduce", "amount" to amount, "position_side" to positionSide)) {
+            client.signedPost("/fapi/v1/positionMargin", params)
+        }
+    }
+
+    // --- orders ------------------------------------------------------------------------------
+
+    suspend fun placeOrder(req: OrderRequest): PlaceOrderResult {
+        req.validateShape()
+        val r = rules.getTradableRules(req.symbol, env)
+        val marketLot = req.type in MARKET_LOT_TYPES
+        val price = req.price?.let { normalizePrice(r, it) }
+        val stopPrice = req.stopPrice?.let { normalizePrice(r, it, "Giá kích hoạt") }
+        val activation = req.activationPrice?.let { normalizePrice(r, it, "Giá kích hoạt trailing") }
+
+        var ref = price ?: stopPrice ?: activation
+        val needsRef = req.quoteAmount != null
+        val wantsRef = needsRef || req.takeProfit != null || req.stopLoss != null || !(req.reduceOnly == true || req.closePosition == true)
+        var refLabel = "giá đặt lệnh"
+        if (ref == null && wantsRef) {
+            try {
+                ref = BigDecimal(client.markPrice(req.symbol))
+                refLabel = "giá đánh dấu hiện tại"
+            } catch (e: BinanceException) {
+                if (needsRef) throw e
+            }
+        }
+
+        var quantity: BigDecimal? = null
+        if (req.closePosition != true) {
+            quantity = if (req.quantity != null) {
+                normalizeQuantity(r, req.quantity, marketLot)
+            } else {
+                quoteToQuantity(r, req.quoteAmount!!, ref!!, marketLot)
+            }
+            if (ref != null && req.reduceOnly != true) checkMinNotional(r, ref, quantity)
+        }
+
+        val attached = listOf(TpSlKind.TAKE_PROFIT to req.takeProfit, TpSlKind.STOP_LOSS to req.stopLoss).mapNotNull { (kind, spec) ->
+            spec ?: return@mapNotNull null
+            val stop = normalizePrice(r, spec.stopPrice, "Giá ${kind.label}")
+            if (ref != null) validateTpSlDirection(req.side == "BUY", kind, stop, ref, refLabel)
+            Triple(kind, spec, stop)
+        }
+
+        val params = linkedMapOf<String, Any?>(
+            "symbol" to req.symbol,
+            "side" to req.side,
+            "type" to req.type,
+            "quantity" to quantity,
+            "price" to price,
+            "stopPrice" to stopPrice,
+            "timeInForce" to (req.timeInForce ?: if (req.type in LIMIT_TIF_TYPES) "GTC" else null),
+            "reduceOnly" to if (req.reduceOnly == true) true else null,
+            "positionSide" to req.positionSide,
+            "closePosition" to if (req.closePosition == true) true else null,
+            "workingType" to req.workingType,
+            "priceProtect" to req.priceProtect,
+            "activationPrice" to activation,
+            "callbackRate" to req.callbackRate,
+            "newOrderRespType" to "RESULT",
+        )
+        val order = audited("ORDER_CREATE", req.symbol, mapOf("params" to params), summary = ::orderSummary) {
+            client.newOrder(params).obj()
+        }!!
+
+        var tp: JsonObject? = null
+        var sl: JsonObject? = null
+        var tpErr: String? = null
+        var slErr: String? = null
+        val closingSide = if (req.side == "BUY") "SELL" else "BUY"
+        for ((kind, spec, stop) in attached) {
+            try {
+                val placed = placeCloseConditional(kind, req.symbol, closingSide, req.positionSide, spec, stop, order.lng("orderId"))
+                if (kind == TpSlKind.TAKE_PROFIT) tp = placed else sl = placed
+            } catch (e: BinanceException) {
+                if (kind == TpSlKind.TAKE_PROFIT) tpErr = e.userMessage else slErr = e.userMessage
+            }
+        }
+        return PlaceOrderResult(order, quantity, price, stopPrice, tp, sl, tpErr, slErr)
+    }
+
+    private suspend fun placeCloseConditional(
+        kind: TpSlKind,
+        symbol: String,
+        closingSide: String,
+        positionSide: String?,
+        spec: TpSlSpec,
+        stop: BigDecimal,
+        parentOrderId: Long?,
+    ): JsonObject {
+        val params = closeConditionalParams(symbol, closingSide, positionSide, kind, stop, spec.workingType, spec.priceProtect)
+        return audited(
+            "ORDER_CREATE", symbol, mapOf("params" to params, "kind" to kind.name, "parent_order_id" to parentOrderId),
+            summary = ::orderSummary,
+        ) { client.newOrder(params).obj() }!!
+    }
+
+    /** Modify a LIMIT order's price/quantity (Binance PUT /fapi/v1/order). */
+    suspend fun amendOrder(symbol: String, orderId: Long, side: String, quantity: BigDecimal, price: BigDecimal): JsonObject {
+        val r = rules.getTradableRules(symbol, env)
+        val q = normalizeQuantity(r, quantity)
+        val p = normalizePrice(r, price)
+        checkMinNotional(r, p, q)
+        val params = mapOf("symbol" to symbol, "orderId" to orderId, "side" to side, "quantity" to q, "price" to p)
+        return audited("ORDER_AMEND", symbol, mapOf("params" to params), summary = ::orderSummary) {
+            client.modifyOrder(params).obj()
+        }!!
+    }
+
+    suspend fun cancelOrder(symbol: String, orderId: Long) {
+        audited("ORDER_CANCEL", symbol, mapOf("order_id" to orderId)) { client.cancelOrder(symbol, orderId) }
+    }
+
+    suspend fun cancelAllOrders(symbol: String) {
+        audited("ORDER_CANCEL_ALL", symbol, emptyMap()) { client.cancelAllOpenOrders(symbol) }
+    }
+
+    /** Cancels every open order, symbol by symbol; a failure on one symbol does not stop the others. */
+    suspend fun cancelAllOpenOrders(): BulkResult {
+        val symbols = openOrders().map { it.symbol }.distinct()
+        val errors = ArrayList<String>()
+        var ok = 0
+        for (s in symbols) {
+            try {
+                cancelAllOrders(s)
+                ok++
+            } catch (e: BinanceException) {
+                errors += "$s: ${e.userMessage}"
+            }
+        }
+        return BulkResult(symbols.size, ok, errors.size, errors)
+    }
+
+    // --- positions ---------------------------------------------------------------------------
+
+    private suspend fun findPosition(symbol: String, positionSide: String?): Position {
+        var open = parsePositions(client.positionRisk(symbol), emptyList())
+        if (positionSide != null) open = open.filter { it.positionSide == positionSide }
+        if (open.isEmpty()) throw OrderValidationException("Không có vị thế đang mở cho $symbol.", "NO_POSITION")
+        if (open.size > 1) throw OrderValidationException("$symbol có cả vị thế LONG và SHORT, hãy chọn vị thế cụ thể.", "POSITION_SIDE_REQUIRED")
+        return open.first()
+    }
+
+    /** Replace/cancel the TP/SL closePosition orders of a position: cancel the old ones first, then place the new ones. */
+    suspend fun setPositionTpSl(req: TpSlRequest): JsonObject {
+        if (req.takeProfit == null && req.stopLoss == null && !req.cancelTakeProfit && !req.cancelStopLoss) {
+            throw OrderValidationException("Cần đặt hoặc hủy ít nhất một trong TP/SL.", "INVALID_REQUEST")
+        }
+        if ((req.takeProfit != null && req.cancelTakeProfit) || (req.stopLoss != null && req.cancelStopLoss)) {
+            throw OrderValidationException("Không thể vừa đặt vừa hủy cùng một loại TP/SL.", "INVALID_REQUEST")
+        }
+        val r = rules.getTradableRules(req.symbol, env)
+        val pos = findPosition(req.symbol, req.positionSide)
+        val closingSide = if (pos.isLong) "SELL" else "BUY"
+        val mark = BigDecimal.valueOf(pos.markPrice)
+
+        val newOrders = listOf(TpSlKind.TAKE_PROFIT to req.takeProfit, TpSlKind.STOP_LOSS to req.stopLoss).mapNotNull { (kind, spec) ->
+            spec ?: return@mapNotNull null
+            val stop = normalizePrice(r, spec.stopPrice, "Giá ${kind.label}")
+            if (mark.signum() > 0) validateTpSlDirection(pos.isLong, kind, stop, mark, "giá đánh dấu hiện tại")
+            Triple(kind, spec, stop)
+        }
+        val replaceKinds = buildSet {
+            newOrders.forEach { add(it.first) }
+            if (req.cancelTakeProfit) add(TpSlKind.TAKE_PROFIT)
+            if (req.cancelStopLoss) add(TpSlKind.STOP_LOSS)
+        }
+
+        val cancelled = ArrayList<Long>()
+        val placedIds = ArrayList<Long?>()
+        val payload = mapOf(
+            "position_side" to pos.positionSide,
+            "take_profit" to req.takeProfit?.let { mapOf("stop_price" to it.stopPrice, "working_type" to it.workingType) },
+            "stop_loss" to req.stopLoss?.let { mapOf("stop_price" to it.stopPrice, "working_type" to it.workingType) },
+            "cancel_take_profit" to req.cancelTakeProfit,
+            "cancel_stop_loss" to req.cancelStopLoss,
+        )
+        val result = audited("POSITION_TPSL", req.symbol, payload, summary = { mapOf("cancelled" to cancelled.toList(), "placed" to placedIds.toList()) }) {
+            val existing = openOrders(req.symbol)
+            for (o in ordersToReplace(existing, req.symbol, pos.positionSide, replaceKinds)) {
+                try {
+                    client.cancelOrder(req.symbol, o.orderId)
+                } catch (e: BinanceApiException) {
+                    if (e.code !in BinanceErrors.ALREADY_GONE_CODES) throw e
+                }
+                cancelled += o.orderId
+            }
+            val placed = HashMap<TpSlKind, JsonObject>()
+            for ((kind, spec, stop) in newOrders) {
+                val params = closeConditionalParams(req.symbol, closingSide, pos.positionSide, kind, stop, spec.workingType, spec.priceProtect)
+                val order = client.newOrder(params).obj()
+                placed[kind] = order
+                placedIds += order.lng("orderId")
+            }
+            placed
+        }!!
+        return jsonOf(
+            mapOf(
+                "symbol" to req.symbol,
+                "cancelled" to cancelled.toList(),
+                "take_profit" to result[TpSlKind.TAKE_PROFIT],
+                "stop_loss" to result[TpSlKind.STOP_LOSS],
+            ),
+        )
+    }
+
+    suspend fun closePosition(req: ClosePositionRequest): JsonObject {
+        if (req.percent.signum() <= 0 || req.percent > BigDecimal(100)) throw OrderValidationException("Phần trăm đóng phải trong khoảng (0, 100].", "INVALID_PERCENT")
+        if (req.type == "LIMIT" && req.price == null) throw OrderValidationException("Đóng vị thế bằng LIMIT cần nhập giá.", "INVALID_PRICE")
+        val pos = findPosition(req.symbol, req.positionSide)
+        val r = rules.getTradableRules(req.symbol, env)
+        val market = req.type == "MARKET"
+        val full = BigDecimal.valueOf(pos.size)
+        val quantity = if (req.percent.compareTo(BigDecimal(100)) == 0) full
+        else normalizeQuantity(r, full.multiply(req.percent).divide(BigDecimal(100)), market)
+        val price = req.price?.let { normalizePrice(r, it) }
+        val params = closingParams(pos, req.type, quantity, price)
+        return audited("POSITION_CLOSE", req.symbol, mapOf("percent" to req.percent, "params" to params), summary = ::orderSummary) {
+            client.newOrder(params).obj()
+        }!!
+    }
+
+    suspend fun closeAllPositions(): BulkResult {
+        val open = parsePositions(client.positionRisk(), emptyList())
+        val errors = ArrayList<String>()
+        var ok = 0
+        for (pos in open) {
+            try {
+                val params = closingParams(pos, "MARKET", BigDecimal.valueOf(pos.size))
+                audited("POSITION_CLOSE_ALL", pos.symbol, mapOf("params" to params), summary = ::orderSummary) { client.newOrder(params) }
+                ok++
+            } catch (e: BinanceException) {
+                errors += "${pos.symbol}: ${e.userMessage}"
+            }
+        }
+        return BulkResult(open.size, ok, errors.size, errors)
+    }
+
+    companion object {
+        const val INCOME_PAGE_LIMIT = 1000
+        const val INCOME_MAX_PAGES = 20
+    }
+}
+
+fun BigDecimal.plainStr(): String = fmt()
