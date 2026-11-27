@@ -1,11 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useStore } from "@/store/useStore";
-import { fundCount, indexOf, markOf } from "@/lib/calc";
+import { fundCount } from "@/lib/calc";
 import { clr, cn, fmt, sg } from "@/lib/utils";
-import { SYM_LIST } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { TerminalChart } from "./chart";
@@ -24,7 +23,15 @@ function Tk({ label, children }: { label: string; children: React.ReactNode }) {
 
 function PairMenu() {
   const [open, setOpen] = useState(false);
-  const { sym, setSym, prices } = useStore();
+  const [q, setQ] = useState("");
+  const sym = useStore((s) => s.sym);
+  const setSym = useStore((s) => s.setSym);
+  const rules = useStore((s) => s.rules);
+  const list = useMemo(() => {
+    const all = Object.keys(rules).filter((s) => rules[s].status === "TRADING" && rules[s].contract_type === "PERPETUAL");
+    const f = q.trim().toUpperCase();
+    return (f ? all.filter((s) => s.includes(f)) : all).sort((a, b) => a.localeCompare(b)).slice(0, 80);
+  }, [rules, q]);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -37,55 +44,84 @@ function PairMenu() {
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-[280px] gap-0.5 p-1.5">
-        {SYM_LIST.map((s) => {
-          const c = (prices[s].last / prices[s].open - 1) * 100;
-          return (
-            <button
-              key={s}
-              onClick={() => {
-                setSym(s);
-                setOpen(false);
-              }}
-              className={cn("flex items-center justify-between rounded-md px-2.5 py-2 hover:bg-hover", s === sym && "bg-acc-bg")}
-            >
-              <b>
-                {s} <Badge>Perp</Badge>
-              </b>
-              <span className={cn("num", clr(c))}>
-                {fmt(prices[s].last, prices[s].dp)} · {sg(c)}%
-              </span>
-            </button>
-          );
-        })}
+        <input
+          autoFocus
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Tìm symbol…"
+          aria-label="Tìm symbol"
+          className="mb-1 h-8 rounded-md bg-panel2 px-2.5 outline-0 placeholder:text-mut focus:ring-1 focus:ring-acc"
+        />
+        <div className="flex max-h-[320px] flex-col gap-0.5 overflow-y-auto">
+          {list.length ? (
+            list.map((s) => (
+              <button
+                key={s}
+                onClick={() => {
+                  setSym(s);
+                  setOpen(false);
+                  setQ("");
+                }}
+                className={cn("flex items-center justify-between rounded-md px-2.5 py-2 hover:bg-hover", s === sym && "bg-acc-bg")}
+              >
+                <b>{s}</b>
+                <Badge>Perp</Badge>
+              </button>
+            ))
+          ) : (
+            <div className="p-4 text-center text-mut">{Object.keys(rules).length ? "Không tìm thấy symbol" : "Chưa tải được danh sách symbol"}</div>
+          )}
+        </div>
       </PopoverContent>
     </Popover>
   );
 }
 
 function Ticker() {
-  const { sym, prices } = useStore();
-  const s = prices[sym];
-  const ch = (s.last / s.open - 1) * 100;
-  const f = s.fund * 100;
+  const sym = useStore((s) => s.sym);
+  const t = useStore((s) => s.tickers[s.sym]);
+  const m = useStore((s) => s.marks[s.sym]);
+  const dp = useStore((s) => s.rules[s.sym]?.price_precision ?? 2);
+  const last = t?.last_price ?? m?.mark ?? 0;
+  const ch = t?.price_change_percent ?? 0;
+  const f = (m?.fund ?? 0) * 100;
+  const dash = <span className="text-mut">—</span>;
   return (
-    <div className="flex items-center gap-[22px] overflow-hidden px-3.5 py-2" data-od-id="contract-bar">
+    <div className="flex items-center gap-[22px] overflow-hidden px-3.5 py-2" data-od-id="contract-bar" data-sym={sym}>
       <PairMenu />
-      <div className={cn("num whitespace-nowrap text-[22px] font-bold", clr(ch))}>{fmt(s.last, s.dp)}</div>
-      <Tk label="Mark">{fmt(markOf(prices, sym), s.dp)}</Tk>
-      <Tk label="Index">{fmt(indexOf(prices, sym), s.dp)}</Tk>
+      <div className={cn("num whitespace-nowrap text-[22px] font-bold", t ? clr(ch) : "text-mut")}>{last ? fmt(last, dp) : "—"}</div>
+      <Tk label="Mark">{m ? fmt(m.mark, dp) : dash}</Tk>
+      <Tk label="Index">{m ? fmt(m.index, dp) : dash}</Tk>
       <Tk label="24h Change">
-        <span className={clr(ch)}>
-          {sg(s.last - s.open, s.dp)} {sg(ch)}%
-        </span>
+        {t ? (
+          <span className={clr(ch)}>
+            {sg(t.last_price - t.open_price, dp)} {sg(ch)}%
+          </span>
+        ) : (
+          dash
+        )}
       </Tk>
-      <Tk label="24h High / Low">
-        {fmt(s.hi, s.dp)} / {fmt(s.lo, s.dp)}
-      </Tk>
+      <Tk label="24h High / Low">{t ? `${fmt(t.high_price, dp)} / ${fmt(t.low_price, dp)}` : dash}</Tk>
       <Tk label="Funding / Countdown">
-        <span className={f >= 0 ? "text-warn" : "text-up"}>{f.toFixed(4)}%</span> / {fundCount()}
+        {m ? (
+          <>
+            <span className={f >= 0 ? "text-warn" : "text-up"}>{f.toFixed(4)}%</span> / <Countdown next={m.next} />
+          </>
+        ) : (
+          dash
+        )}
       </Tk>
     </div>
   );
+}
+
+function Countdown({ next }: { next: number }) {
+  const [, force] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => force((x) => x + 1), 1000);
+    return () => clearInterval(id);
+  }, []);
+  return <>{fundCount(next)}</>;
 }
 
 export function TerminalPage() {
@@ -99,7 +135,7 @@ export function TerminalPage() {
             <Seg value={tf} onChange={setTf} options={["1m", "5m", "15m", "1H", "4H", "1D"].map((t) => ({ value: t, label: t }))} />
             <span className="ml-2 text-mut">Giá thanh lý &amp; đường vào lệnh hiển thị trên biểu đồ</span>
           </div>
-          <TerminalChart key={tf} />
+          <TerminalChart tf={tf} />
         </div>
         <BottomPanel />
       </div>

@@ -76,9 +76,44 @@ async def get_open_orders(
     return await svc.open_orders(symbol.upper() if symbol else None)
 
 
+@router.get("/history/orders")
+async def get_order_history(
+    symbol: str = Query(pattern=s.SYMBOL_PATTERN),
+    limit: int = Query(100, ge=1, le=500),
+    svc: FuturesService = Reader,
+) -> list[dict[str, Any]]:
+    return await svc.history_orders(symbol.upper(), limit)
+
+
+@router.get("/history/trades")
+async def get_trade_history(
+    symbol: str = Query(pattern=s.SYMBOL_PATTERN),
+    days: int = Query(7, ge=1, le=7),
+    limit: int = Query(200, ge=1, le=1000),
+    svc: FuturesService = Reader,
+) -> list[dict[str, Any]]:
+    return await svc.history_trades(symbol.upper(), days, limit)
+
+
+@router.get("/history/funding")
+async def get_funding_history(
+    days: int = Query(7, ge=1, le=90),
+    symbol: str | None = Query(None, pattern=s.SYMBOL_PATTERN),
+    svc: FuturesService = Reader,
+) -> list[dict[str, Any]]:
+    return await svc.history_funding(days, symbol.upper() if symbol else None)
+
+
 @router.get("/position-mode")
 async def get_position_mode(svc: FuturesService = Reader) -> dict[str, bool]:
     return await svc.position_mode()
+
+
+@router.get("/symbol-config")
+async def get_symbol_config(
+    symbol: str = Query(pattern=s.SYMBOL_PATTERN), svc: FuturesService = Reader
+) -> dict[str, Any]:
+    return await svc.symbol_config(symbol.upper())
 
 
 # --- account settings ----------------------------------------------------------

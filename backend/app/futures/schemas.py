@@ -137,6 +137,14 @@ class ClosePositionRequest(SymbolModel):
 # --- responses -----------------------------------------------------------------
 
 
+class AssetBalanceOut(BaseModel):
+    asset: str
+    wallet_balance: float
+    available_balance: float
+    unrealized_pnl: float
+    margin_balance: float
+
+
 class BalanceOut(BaseModel):
     wallet_balance: float
     margin_balance: float
@@ -146,6 +154,7 @@ class BalanceOut(BaseModel):
     initial_margin: float
     margin_ratio: float = Field(description="Maintenance margin / margin balance, in percent")
     can_trade: bool
+    assets: list[AssetBalanceOut] = []
 
 
 class AttachedOrderOut(BaseModel):

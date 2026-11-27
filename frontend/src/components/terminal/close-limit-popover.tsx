@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Loader2 } from "lucide-react";
 import { useStore } from "@/store/useStore";
 import { dir, markOf } from "@/lib/calc";
 import { clamp, clr, fmt, num, sg } from "@/lib/utils";
@@ -13,8 +14,11 @@ export function CloseLimitPopover({ position: p }: { position: Position }) {
   const [open, setOpen] = useState(false);
   const [price, setPrice] = useState("");
   const [pct, setPct] = useState("50");
-  const { prices, closeLimit } = useStore();
-  const s = prices[p.sym];
+  const closeLimit = useStore((s) => s.closeLimit);
+  const mark = useStore((s) => s.marks[p.sym]);
+  const dp = useStore((s) => s.rules[p.sym]?.price_precision ?? 2);
+  const base = useStore((s) => s.rules[p.sym]?.base_asset ?? p.sym.replace(/USDT$/, ""));
+  const busy = useStore((s) => !!s.busy["close:" + p.id]);
   const q = (p.size * clamp(num(pct), 0, 100)) / 100;
   const e = (num(price) - p.entry) * q * dir(p);
 
@@ -23,7 +27,7 @@ export function CloseLimitPopover({ position: p }: { position: Position }) {
       open={open}
       onOpenChange={(o) => {
         if (o) {
-          setPrice(markOf(prices, p.sym).toFixed(s.dp));
+          setPrice(markOf({ [p.sym]: mark }, p).toFixed(dp));
           setPct("50");
         }
         setOpen(o);
@@ -43,11 +47,21 @@ export function CloseLimitPopover({ position: p }: { position: Position }) {
             </button>
           ))}
         </div>
-        <div className="flex justify-between text-[11.5px] text-mut"><span>Số lượng</span><b className="num text-fg">{q.toFixed(4)} {s.base}</b></div>
+        <div className="flex justify-between text-[11.5px] text-mut"><span>Số lượng</span><b className="num text-fg">{q.toFixed(4)} {base}</b></div>
         <div className="flex justify-between text-[11.5px] text-mut"><span>PnL dự kiến</span><b className={`num ${clr(e)}`}>{sg(e)} USDT</b></div>
         <div className="flex justify-end gap-2">
           <Button size="sm" onClick={() => setOpen(false)}>Hủy</Button>
-          <Button size="sm" variant="primary" onClick={() => closeLimit(p.id, num(pct), num(price)) && setOpen(false)}>Đặt lệnh đóng</Button>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={busy}
+            onClick={async () => {
+              if (await closeLimit(p.id, num(pct), num(price))) setOpen(false);
+            }}
+          >
+            {busy && <Loader2 size={12} className="animate-spin" />}
+            Đặt lệnh đóng
+          </Button>
         </div>
       </PopoverContent>
     </Popover>

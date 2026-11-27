@@ -1,59 +1,207 @@
-export type Sym = "BTCUSDT" | "ETHUSDT" | "SOLUSDT";
 export type Side = "long" | "short";
 export type MarginMode = "Cross" | "Isolated";
 export type View = "terminal" | "dashboard" | "history" | "admin";
+export type PositionSide = "BOTH" | "LONG" | "SHORT";
 
-export interface SymInfo {
-  base: string;
-  dp: number;
-  last: number;
-  open: number;
-  hi: number;
-  lo: number;
+/* ---------- Backend (REST) shapes ---------- */
+
+export interface ApiAccount {
+  id: string; // UUID
+  label: string;
+  api_key: string; // masked, e.g. vmPU...8k9L — the secret is never returned
+  is_testnet: boolean;
+  is_active: boolean;
+  last_verified_at: string | null;
+  created_at: string;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  can_trade: boolean;
+  message: string;
+  binance_code: number | null;
+  last_verified_at: string | null;
+}
+
+export interface SymbolRules {
+  symbol: string;
+  status: string;
+  contract_type: string;
+  base_asset: string;
+  quote_asset: string;
+  price_precision: number;
+  quantity_precision: number;
+  tick_size: string;
+  step_size: string;
+  min_qty: string;
+  min_notional: string;
+}
+
+export interface ExchangeInfoResponse {
+  testnet: boolean;
+  loaded_at: string | null;
+  count: number;
+  symbols: SymbolRules[];
+}
+
+export interface AssetBalance {
+  asset: string;
+  wallet_balance: number;
+  available_balance: number;
+  unrealized_pnl: number;
+  margin_balance: number;
+}
+
+export interface Balance {
+  wallet_balance: number;
+  margin_balance: number;
+  available_balance: number;
+  unrealized_pnl: number;
+  maint_margin: number;
+  initial_margin: number;
+  margin_ratio: number;
+  can_trade: boolean;
+  assets: AssetBalance[];
+}
+
+export interface AttachedOrder {
+  order_id: number;
+  type: string;
+  stop_price: number;
+  working_type: string | null;
+}
+
+export interface ApiPosition {
+  symbol: string;
+  side: "LONG" | "SHORT";
+  position_side: PositionSide;
+  size: number;
+  position_amt: number;
+  entry_price: number;
+  mark_price: number;
+  liquidation_price: number;
+  leverage: number;
+  margin_type: string;
+  unrealized_pnl: number;
+  roe_percent: number;
+  notional: number;
+  isolated_margin: number;
+  take_profit: AttachedOrder | null;
+  stop_loss: AttachedOrder | null;
+}
+
+export interface PnlDay {
+  date: string;
+  realized_pnl: number;
+  funding_fee: number;
+  commission: number;
+  net: number;
+  cumulative_net: number;
+  trades: number;
+}
+
+export interface PnlHistory {
+  start_date: string;
+  end_date: string;
+  days: PnlDay[];
+  totals: {
+    realized_pnl: number;
+    funding_fee: number;
+    commission: number;
+    net: number;
+    trades: number;
+    profitable_days: number;
+    losing_days: number;
+  };
+}
+
+export interface MarketTicker {
+  symbol: string;
+  last_price: number;
+  open_price: number;
+  high_price: number;
+  low_price: number;
+  price_change_percent: number;
+  volume: number;
+  quote_volume: number;
+}
+
+export interface Candle {
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  v: number;
+}
+
+export interface SymbolConfig {
+  symbol: string;
+  leverage: number | null;
+  margin_type: string | null;
+}
+
+export interface PlaceOrderResult {
+  order: Record<string, unknown>;
+  normalized: Record<string, string | null>;
+  take_profit?: Record<string, unknown> | null;
+  stop_loss?: Record<string, unknown> | null;
+  take_profit_error?: { detail?: string; code?: number | string | null } | null;
+  stop_loss_error?: { detail?: string; code?: number | string | null } | null;
+}
+
+/* ---------- UI models ---------- */
+
+export interface Mark {
+  mark: number;
+  index: number;
   fund: number;
+  next: number;
+}
+
+export interface TpSl {
+  orderId: number;
+  type: string;
+  price: number;
+  workingType: string;
 }
 
 export interface Position {
-  id: number;
-  sym: Sym;
+  id: string; // `${symbol}:${positionSide}`
+  sym: string;
   side: Side;
+  positionSide: PositionSide;
   lev: number;
   mode: MarginMode;
   size: number;
   entry: number;
-  margin: number;
-  tp: number;
-  sl: number;
+  mark: number; // last REST/WS-snapshot mark; the live mark lives in store.marks
+  liq: number;
+  upnl: number;
+  isoMargin: number;
+  tp: TpSl | null;
+  sl: TpSl | null;
 }
 
 export interface Order {
   id: number;
   t: number;
-  sym: Sym;
-  type: string;
+  ut: number;
+  sym: string;
+  type: string; // Binance order type (LIMIT, STOP_MARKET, ...)
   side: "buy" | "sell";
   price: number;
+  stop: number;
   amt: number;
   filled: number;
-  trig: string;
   reduce: boolean;
-}
-
-export interface Account {
-  wallet: number;
-  positions: Position[];
-  orders: Order[];
-  real: number;
-}
-
-export interface ApiKey {
-  id: string;
-  label: string;
-  key: string;
-  env: "Mainnet" | "Futures Testnet";
-  fut: boolean;
-  active: boolean;
-  ver: string;
+  closePosition: boolean;
+  positionSide: PositionSide;
+  workingType: string;
+  tif: string;
+  callback: number;
+  activation: number;
+  status: string;
 }
 
 export interface ToastItem {
@@ -63,57 +211,4 @@ export interface ToastItem {
   msg?: string;
 }
 
-export const SYM_LIST: Sym[] = ["BTCUSDT", "ETHUSDT", "SOLUSDT"];
-
-export function initialPrices(): Record<Sym, SymInfo> {
-  const mk = (base: string, dp: number, last: number, fund: number): SymInfo => ({
-    base,
-    dp,
-    last,
-    open: last * (1 - 0.0124),
-    hi: last * 1.012,
-    lo: last * 0.981,
-    fund,
-  });
-  return {
-    BTCUSDT: mk("BTC", 1, 97250.4, 0.0001),
-    ETHUSDT: mk("ETH", 2, 3412.55, -0.00012),
-    SOLUSDT: mk("SOL", 2, 218.34, 0.00034),
-  };
-}
-
-export function initialKeys(): ApiKey[] {
-  return [
-    { id: "k1", label: "TK Chính - Scalping", key: "vmPUZE6mvQ3xTe9aRk2LbN7sWd5YhCfG8k9L", env: "Mainnet", fut: true, active: true, ver: "2 phút trước" },
-    { id: "k2", label: "TK Phụ - Swing", key: "Xw3nT8dKpL1bQy6VzJ0cRaE4oUm9HsFg2n7P", env: "Mainnet", fut: true, active: true, ver: "1 giờ trước" },
-    { id: "k3", label: "Testnet - Bot thử nghiệm", key: "tQ8e1HbA5zLm0YwR3kJd7NxCvUp2oGs6F4iT", env: "Futures Testnet", fut: false, active: true, ver: "Hôm qua, 21:40" },
-  ];
-}
-
-export function initialData(): Record<string, Account> {
-  const now = Date.now();
-  const ago = (m: number) => now - m * 60000;
-  return {
-    k1: {
-      wallet: 24860.45,
-      real: 412.8,
-      positions: [
-        { id: 1, sym: "BTCUSDT", side: "long", lev: 20, mode: "Cross", size: 0.25, entry: 96420, margin: 1205.25, tp: 99000, sl: 95000 },
-        { id: 2, sym: "ETHUSDT", side: "short", lev: 10, mode: "Cross", size: 4.2, entry: 3485, margin: 1463.7, tp: 3300, sl: 3560 },
-        { id: 3, sym: "SOLUSDT", side: "long", lev: 15, mode: "Isolated", size: 120, entry: 211.8, margin: 1694.4, tp: 235, sl: 204 },
-      ],
-      orders: [
-        { id: 11, t: ago(18), sym: "BTCUSDT", type: "Limit", side: "buy", price: 95800, amt: 0.15, filled: 0, trig: "—", reduce: false },
-        { id: 12, t: ago(52), sym: "ETHUSDT", type: "Stop Market", side: "buy", price: 3520, amt: 2, filled: 0, trig: "Mark ≥ 3,520.00", reduce: true },
-        { id: 13, t: ago(140), sym: "SOLUSDT", type: "Limit", side: "sell", price: 226, amt: 60, filled: 25, trig: "—", reduce: true },
-      ],
-    },
-    k2: {
-      wallet: 9120.3,
-      real: 0,
-      positions: [],
-      orders: [{ id: 21, t: ago(300), sym: "ETHUSDT", type: "Limit", side: "buy", price: 3280, amt: 1.5, filled: 0, trig: "—", reduce: false }],
-    },
-    k3: { wallet: 5000, real: 0, positions: [], orders: [] },
-  };
-}
+export type WsState = "idle" | "connecting" | "live" | "reconnecting" | "failed";

@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Moon, PanelLeftClose, PanelLeftOpen, Sun, Zap, LayoutDashboard, History, KeyRound, ChartCandlestick } from "lucide-react";
-import { useAcc, useStore } from "@/store/useStore";
+import { Moon, PanelLeftClose, PanelLeftOpen, Sun, Zap, LayoutDashboard, History, KeyRound, ChartCandlestick, LogOut } from "lucide-react";
+import { useStore } from "@/store/useStore";
 import { cn } from "@/lib/utils";
 import type { View } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Toaster } from "@/components/ui/toaster";
 import { Topbar } from "./topbar";
+import { LoginPage } from "./login-page";
 import { TerminalPage } from "@/components/terminal/terminal-page";
 import { DashboardPage } from "@/components/pages/dashboard-page";
 import { HistoryPage } from "@/components/pages/history-page";
@@ -40,16 +41,24 @@ function NavBtn({ active, icon: Icon, label, onClick, collapsed, badge }: { acti
 
 export function AppShell() {
   const [mounted, setMounted] = useState(false);
-  const { view, setView, theme, collapsed, toggleTheme, toggleCollapsed, tick, setRc } = useStore();
-  const posCount = useAcc().positions.length;
+  const authed = useStore((s) => s.authed);
+  const view = useStore((s) => s.view);
+  const theme = useStore((s) => s.theme);
+  const collapsed = useStore((s) => s.collapsed);
+  const setView = useStore((s) => s.setView);
+  const toggleTheme = useStore((s) => s.toggleTheme);
+  const toggleCollapsed = useStore((s) => s.toggleCollapsed);
+  const logout = useStore((s) => s.logout);
+  const posCount = useStore((s) => s.positions.length);
 
   useEffect(() => {
     const st = useStore.getState();
     const v = localStorage.getItem("v") as View | null;
-    if (v) st.setView(v);
+    if (v && NAV.some((n) => n.id === v)) st.setView(v);
     if (localStorage.getItem("th") === "light") st.toggleTheme();
     if (localStorage.getItem("col")) st.toggleCollapsed();
     setMounted(true);
+    void st.init();
   }, []);
 
   useEffect(() => {
@@ -61,22 +70,15 @@ export function AppShell() {
   }, [mounted, theme, collapsed, view]);
 
   useEffect(() => {
-    if (!mounted) return;
-    let t: ReturnType<typeof setTimeout>;
+    if (!mounted || !authed) return;
     const id = setInterval(() => {
-      tick();
-      if (!useStore.getState().rc && Math.random() < 0.012) {
-        setRc(true);
-        t = setTimeout(() => setRc(false), 2200);
-      }
-    }, 1000);
-    return () => {
-      clearInterval(id);
-      clearTimeout(t);
-    };
-  }, [mounted, tick, setRc]);
+      if (document.visibilityState === "visible") void useStore.getState().refreshTicker();
+    }, 4000);
+    return () => clearInterval(id);
+  }, [mounted, authed]);
 
-  if (!mounted) return <div className="h-screen bg-bg" />;
+  if (!mounted || authed === null) return <div className="h-screen bg-bg" aria-busy="true" />;
+  if (!authed) return <LoginPage />;
 
   return (
     <>
@@ -103,6 +105,7 @@ export function AppShell() {
           <div className="mt-auto flex flex-col gap-0.5">
             <NavBtn icon={theme === "dark" ? Sun : Moon} label={theme === "dark" ? "Light mode" : "Dark mode"} collapsed={collapsed} onClick={toggleTheme} />
             <NavBtn icon={collapsed ? PanelLeftOpen : PanelLeftClose} label="Thu gọn" collapsed={collapsed} onClick={toggleCollapsed} />
+            <NavBtn icon={LogOut} label="Đăng xuất" collapsed={collapsed} onClick={() => void logout()} />
           </div>
         </aside>
         <Topbar />

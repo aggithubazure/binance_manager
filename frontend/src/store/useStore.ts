@@ -1,20 +1,24 @@
 import { create } from "zustand";
 import { immer } from "zustand/middleware/immer";
-import { acctMetrics, dir, markOf, type Prices } from "@/lib/calc";
-import { clamp, fmt, num, sg, maskKey } from "@/lib/utils";
-import {
-  initialData,
-  initialKeys,
-  initialPrices,
-  type Account,
-  type ApiKey,
-  type MarginMode,
-  type Sym,
-  type ToastItem,
-  type View,
+import * as api from "@/lib/api";
+import { ApiError, accountsApi, futuresApi, marketApi } from "@/lib/api";
+import { FuturesSocket, type WsMessage } from "@/lib/ws";
+import { fromApiPosition, fromRestOrder, fromWsOrder, mergeAccountPosition, ORDER_DONE } from "@/lib/normalize";
+import type { Marks } from "@/lib/calc";
+import { dstr, fmt, num } from "@/lib/utils";
+import type {
+  ApiAccount,
+  ApiPosition,
+  Balance,
+  MarginMode,
+  MarketTicker,
+  Order,
+  Position,
+  SymbolRules,
+  ToastItem,
+  View,
+  WsState,
 } from "@/lib/types";
-
-export const EMPTY_ACC: Account = { wallet: 0, positions: [], orders: [], real: 0 };
 
 export interface EntryForm {
   type: string;
@@ -22,6 +26,8 @@ export interface EntryForm {
   size: string;
   price: string;
   stop: string;
+  callback: string;
+  activation: string;
   pct: number;
   tpsl: boolean;
   tpMode: "price" | "roi";
@@ -39,86 +45,360 @@ export interface PlaceArgs {
   cost: number;
 }
 
+export interface KeyForm {
+  label: string;
+  key: string;
+  secret: string;
+  testnet: boolean;
+}
+
+const ORDER_TYPE: Record<string, string> = {
+  Limit: "LIMIT",
+  Market: "MARKET",
+  "Stop Limit": "STOP",
+  "Stop Market": "STOP_MARKET",
+  "Trailing Stop": "TRAILING_STOP_MARKET",
+};
+
 interface State {
+  authed: boolean | null; // null = restoring session
   view: View;
-  sym: Sym;
+  sym: string;
   tab: "positions" | "orders" | "cond";
   hist: "orders" | "trades" | "funding";
   range: 7 | 30 | 90;
   hide: boolean;
   collapsed: boolean;
   theme: "dark" | "light";
-  acct: string;
-  keys: ApiKey[];
-  data: Record<string, Account>;
-  lev: Record<Sym, number>;
-  marg: Record<Sym, MarginMode>;
+
+  accounts: ApiAccount[];
+  accountsLoaded: boolean;
+  acct: string | null;
+  rules: Record<string, SymbolRules>;
+  rulesTestnet: boolean | null;
+  balance: Balance | null;
+  positions: Position[];
+  orders: Order[];
+  loaded: boolean;
+  marks: Marks;
+  tickers: Record<string, MarketTicker>;
+  lev: Record<string, number>;
+  marg: Record<string, MarginMode>;
   posMode: "One-Way" | "Hedge";
+  wsState: WsState;
+  wsNote: string;
   ping: number;
-  rc: boolean;
-  prices: Prices;
+  busy: Record<string, boolean>;
   toasts: ToastItem[];
 
   toast: (type: ToastItem["type"], title: string, msg?: string) => void;
   dismissToast: (id: number) => void;
+  fail: (title: string, e: unknown) => void;
+
+  init: () => Promise<void>;
+  login: (u: string, p: string) => Promise<boolean>;
+  logout: () => Promise<void>;
+  refreshAccounts: () => Promise<void>;
+  switchAcct: (id: string) => void;
+
   setView: (v: View) => void;
-  setSym: (s: Sym) => void;
+  setSym: (s: string) => void;
   setTab: (t: State["tab"]) => void;
   setHist: (t: State["hist"]) => void;
   setRange: (r: State["range"]) => void;
   toggleHide: () => void;
   toggleCollapsed: () => void;
   toggleTheme: () => void;
-  switchAcct: (id: string) => void;
-  tick: () => void;
-  setRc: (v: boolean) => void;
-  setMargMode: (m: MarginMode) => void;
-  togglePosMode: () => void;
-  setLev: (v: number) => void;
+  refreshTicker: () => Promise<void>;
+  loadRest: () => Promise<void>;
 
-  placeOrder: (a: PlaceArgs) => boolean;
-  editTpSl: (id: number, tp: number, sl: number) => void;
-  removeCond: (id: number, kind: "tp" | "sl") => void;
-  closeMarket: (id: number) => void;
-  closeLimit: (id: number, pct: number, price: number) => boolean;
-  closeAll: () => void;
-  cancelAll: () => void;
-  cancelOrder: (id: number) => void;
-  modifyOrder: (id: number, price: number, amt: number) => boolean;
-  adjustMargin: (id: number, v: number, add: boolean) => boolean;
+  setMargMode: (m: MarginMode) => Promise<boolean>;
+  togglePosMode: () => Promise<boolean>;
+  setLev: (v: number) => Promise<boolean>;
+  placeOrder: (a: PlaceArgs) => Promise<boolean>;
+  editTpSl: (id: string, tp: number, sl: number) => Promise<boolean>;
+  removeCond: (id: string, kind: "tp" | "sl") => Promise<boolean>;
+  closeMarket: (id: string) => Promise<boolean>;
+  closeLimit: (id: string, pct: number, price: number) => Promise<boolean>;
+  closeAll: () => Promise<boolean>;
+  cancelAll: () => Promise<boolean>;
+  cancelOrder: (id: number) => Promise<boolean>;
+  modifyOrder: (id: number, price: number, amt: number) => Promise<boolean>;
+  adjustMargin: (id: string, v: number, add: boolean) => Promise<boolean>;
 
-  saveKey: (id: string | null, f: { label: string; key: string; env: ApiKey["env"] }) => void;
-  toggleKey: (id: string) => void;
-  testKey: (id: string) => void;
-  copyKey: (id: string) => void;
-  deleteKey: (id: string) => void;
+  saveKey: (id: string | null, f: KeyForm & { rotate: boolean }) => Promise<boolean>;
+  toggleKey: (id: string) => Promise<void>;
+  testKey: (id: string) => Promise<void>;
+  deleteKey: (id: string) => Promise<boolean>;
 }
 
-let uid = 100;
 let toastId = 0;
+let socket: FuturesSocket | null = null;
+let connSeq = 0;
+let sentSymbols = "";
+let resyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+const ls = {
+  get: (k: string) => (typeof window === "undefined" ? null : window.localStorage.getItem(k)),
+  set: (k: string, v: string) => typeof window !== "undefined" && window.localStorage.setItem(k, v),
+};
+
+const EMPTY_ACCOUNT_DATA = {
+  balance: null,
+  positions: [] as Position[],
+  orders: [] as Order[],
+  loaded: false,
+  marks: {} as Marks,
+  tickers: {} as Record<string, MarketTicker>,
+  lev: {} as Record<string, number>,
+  marg: {} as Record<string, MarginMode>,
+  posMode: "One-Way" as const,
+  wsState: "idle" as WsState,
+  wsNote: "",
+  ping: 0,
+};
 
 export const useStore = create<State>()(
   immer((set, get) => {
-    const acc = (s: State) => {
-      const ok = s.keys.find((k) => k.id === s.acct && k.active);
-      return ok ? s.data[s.acct] : undefined;
+    const account = () => {
+      const s = get();
+      return s.accounts.find((a) => a.id === s.acct && a.is_active);
     };
-    const firstActive = (s: State, skip?: string) => s.keys.find((k) => k.active && k.id !== skip)?.id ?? "";
-    const closePos = (a: Account, id: number, price: number, qty: number) => {
-      const p = a.positions.find((x) => x.id === id)!;
-      const part = qty / p.size;
-      const real = (price - p.entry) * qty * dir(p);
-      a.wallet += real;
-      a.real += real;
-      if (part >= 0.9999) a.positions = a.positions.filter((x) => x.id !== id);
-      else {
-        p.size -= qty;
-        p.margin *= 1 - part;
+    const dpOf = (sym: string) => get().rules[sym]?.price_precision ?? 2;
+    const baseOf = (sym: string) => get().rules[sym]?.base_asset ?? sym.replace(/USDT$/, "");
+
+    const errTitle = (title: string, e: unknown) => {
+      if (e instanceof ApiError && e.code !== null && e.code !== "") return `${title} (${e.code})`;
+      return title;
+    };
+
+    /** Runs a mutating call with a busy flag; reports failures as a toast and returns success. */
+    const run = async (key: string, title: string, fn: () => Promise<unknown>): Promise<boolean> => {
+      if (get().busy[key]) return false;
+      set((s) => void (s.busy[key] = true));
+      try {
+        await fn();
+        return true;
+      } catch (e) {
+        get().fail(title, e);
+        return false;
+      } finally {
+        set((s) => void delete s.busy[key]);
       }
-      return real;
+    };
+
+    const needAcct = (): string | null => {
+      const a = account();
+      if (!a) get().toast("er", "Chưa có tài khoản", "Hãy thêm hoặc bật một API Key trong Admin.");
+      return a?.id ?? null;
+    };
+
+    const findPos = (id: string) => get().positions.find((p) => p.id === id);
+    const psArg = (p: Position) => (p.positionSide === "BOTH" ? undefined : p.positionSide);
+
+    const syncSymbols = () => {
+      const s = get();
+      const list = Array.from(new Set([s.sym, ...s.positions.map((p) => p.sym), ...s.orders.map((o) => o.sym)])).sort();
+      const key = list.join(",");
+      if (key !== sentSymbols) {
+        sentSymbols = key;
+        socket?.setSymbols(list);
+      }
+    };
+
+    const scheduleResync = () => {
+      if (resyncTimer) return;
+      resyncTimer = setTimeout(() => {
+        resyncTimer = null;
+        socket?.resync();
+      }, 900);
+    };
+
+    const stopSocket = () => {
+      socket?.stop();
+      socket = null;
+      sentSymbols = "";
+      if (resyncTimer) clearTimeout(resyncTimer);
+      resyncTimer = null;
+    };
+
+    const learnSymbolSettings = (positions: Position[]) =>
+      set((s) => {
+        for (const p of positions) {
+          if (p.lev) s.lev[p.sym] = p.lev;
+          s.marg[p.sym] = p.mode;
+        }
+      });
+
+    const loadSymbolConfig = async (sym: string) => {
+      const id = get().acct;
+      if (!id) return;
+      try {
+        const c = await futuresApi.symbolConfig(id, sym);
+        if (get().acct !== id) return;
+        set((s) => {
+          if (c.leverage) s.lev[sym] = c.leverage;
+          if (c.margin_type) s.marg[sym] = c.margin_type === "ISOLATED" ? "Isolated" : "Cross";
+        });
+      } catch {
+        /* non-critical: defaults stay until the user changes them */
+      }
+    };
+
+    const applyWs = (msg: WsMessage) => {
+      switch (msg.type) {
+        case "snapshot": {
+          const positions = ((msg.positions as ApiPosition[]) ?? []).map(fromApiPosition);
+          const orders = ((msg.open_orders as Record<string, unknown>[]) ?? []).map((o) => fromWsOrder(o));
+          set((s) => {
+            s.balance = msg.balance as Balance;
+            s.positions = positions;
+            s.orders = orders;
+            s.loaded = true;
+            s.wsNote = "";
+          });
+          learnSymbolSettings(positions);
+          syncSymbols();
+          void loadSymbolConfig(get().sym);
+          break;
+        }
+        case "mark_price": {
+          const data = (msg.data as Record<string, number>[]) ?? [];
+          set((s) => {
+            for (const d of data)
+              s.marks[String(d.symbol)] = {
+                mark: Number(d.mark_price),
+                index: Number(d.index_price),
+                fund: Number(d.funding_rate),
+                next: Number(d.next_funding_time),
+              };
+          });
+          break;
+        }
+        case "account_update": {
+          const balances = (msg.balances as Record<string, unknown>[]) ?? [];
+          const ps = (msg.positions as Record<string, unknown>[]) ?? [];
+          set((s) => {
+            for (const b of balances) {
+              if (!s.balance) break;
+              const wallet = Number(b.wallet_balance);
+              const row = s.balance.assets.find((a) => a.asset === b.asset);
+              if (row) row.wallet_balance = wallet;
+              if (b.asset === "USDT") s.balance.wallet_balance = wallet;
+            }
+            for (const u of ps) s.positions = mergeAccountPosition(s.positions, u);
+          });
+          syncSymbols();
+          scheduleResync(); // liquidation price / available balance / TP-SL links come from the snapshot
+          break;
+        }
+        case "order_update": {
+          const raw = msg.order as Record<string, unknown>;
+          if (!raw) break;
+          const status = String(raw.status);
+          const prev = get().orders.find((o) => o.id === Number(raw.order_id));
+          const incoming = fromWsOrder(raw, prev);
+          set((s) => {
+            const i = s.orders.findIndex((o) => o.id === incoming.id);
+            if (ORDER_DONE.has(status)) {
+              if (i >= 0) s.orders.splice(i, 1);
+            } else if (i < 0) s.orders.unshift(incoming);
+            else if (incoming.ut >= s.orders[i].ut) s.orders[i] = incoming;
+          });
+          if (status === "FILLED") {
+            const avg = Number(raw.avg_price) || Number(raw.price);
+            get().toast("ok", "Lệnh đã khớp", `${incoming.sym} ${incoming.side === "buy" ? "Buy" : "Sell"} ${incoming.amt} @ ${fmt(avg, dpOf(incoming.sym))}`);
+          } else if (status === "EXPIRED" && raw.original_type !== "MARKET") {
+            get().toast("in", "Lệnh hết hạn", `${incoming.sym} · #${incoming.id}`);
+          }
+          syncSymbols();
+          scheduleResync();
+          break;
+        }
+        case "leverage_update": {
+          const sym = String(msg.symbol);
+          const lv = Number(msg.leverage);
+          set((s) => {
+            s.lev[sym] = lv;
+            s.positions.forEach((p) => p.sym === sym && (p.lev = lv));
+          });
+          break;
+        }
+        case "margin_call":
+          get().toast("er", "CẢNH BÁO MARGIN CALL", "Vị thế sắp bị thanh lý. Hãy thêm ký quỹ hoặc giảm vị thế ngay.");
+          break;
+        case "status": {
+          if (msg.stream === "user") {
+            const bad = msg.state !== "connected";
+            set((s) => void (s.wsNote = bad ? "Binance User Stream đang kết nối lại…" : ""));
+          }
+          break;
+        }
+        case "error":
+          get().toast("er", msg.code ? `Lỗi realtime (${msg.code})` : "Lỗi realtime", String(msg.message ?? ""));
+          break;
+      }
+    };
+
+    const startSocket = (id: string) => {
+      stopSocket();
+      socket = new FuturesSocket(id, {
+        onMessage: applyWs,
+        onState: (state, note) =>
+          set((s) => {
+            s.wsState = state;
+            if (state === "connecting" || state === "reconnecting") s.ping = 0;
+            if (note) s.wsNote = note;
+          }),
+        onPing: (ms) => set((s) => void (s.ping = ms)),
+        onFatal: (code, reason) => {
+          set((s) => {
+            s.wsState = "failed";
+            s.wsNote = reason;
+          });
+          get().toast("er", `Mất kết nối realtime (${code})`, reason);
+          if (code === 4401) void get().logout();
+          else if (code === 4403 || code === 4404) void get().refreshAccounts();
+        },
+      });
+      socket.setSymbols([get().sym]);
+      sentSymbols = get().sym;
+      socket.start();
+    };
+
+    const loadRules = async (testnet: boolean) => {
+      if (get().rulesTestnet === testnet && Object.keys(get().rules).length) return;
+      try {
+        const info = await api.exchangeInfo(testnet);
+        set((s) => {
+          s.rules = Object.fromEntries(info.symbols.filter((x) => x.quote_asset === "USDT").map((x) => [x.symbol, x]));
+          s.rulesTestnet = testnet;
+          if (!s.rules[s.sym]) s.sym = s.rules["BTCUSDT"] ? "BTCUSDT" : Object.keys(s.rules)[0] ?? s.sym;
+        });
+      } catch (e) {
+        get().fail("Không tải được danh sách symbol", e);
+      }
+    };
+
+    const connectAccount = async (id: string | null) => {
+      const seq = ++connSeq;
+      stopSocket();
+      set((s) => {
+        s.acct = id;
+        Object.assign(s, EMPTY_ACCOUNT_DATA);
+      });
+      const a = get().accounts.find((x) => x.id === id);
+      if (!id || !a || !a.is_active) return;
+      ls.set("acct", id);
+      await loadRules(a.is_testnet);
+      if (seq !== connSeq) return;
+      startSocket(id);
+      void get().loadRest();
+      void get().refreshTicker();
     };
 
     return {
+      authed: null,
       view: "terminal",
       sym: "BTCUSDT",
       tab: "positions",
@@ -127,308 +407,457 @@ export const useStore = create<State>()(
       hide: false,
       collapsed: false,
       theme: "dark",
-      acct: "k1",
-      keys: initialKeys(),
-      data: initialData(),
-      lev: { BTCUSDT: 20, ETHUSDT: 10, SOLUSDT: 15 },
-      marg: { BTCUSDT: "Cross", ETHUSDT: "Cross", SOLUSDT: "Isolated" },
-      posMode: "One-Way",
-      ping: 24,
-      rc: false,
-      prices: initialPrices(),
+      accounts: [],
+      accountsLoaded: false,
+      acct: null,
+      rules: {},
+      rulesTestnet: null,
+      ...EMPTY_ACCOUNT_DATA,
+      busy: {},
       toasts: [],
 
       toast: (type, title, msg) =>
         set((s) => {
           s.toasts.push({ id: ++toastId, type, title, msg });
+          if (s.toasts.length > 5) s.toasts.shift();
         }),
       dismissToast: (id) =>
         set((s) => {
           s.toasts = s.toasts.filter((t) => t.id !== id);
         }),
+      fail: (title, e) => {
+        const { msg } = api.errorInfo(e);
+        get().toast("er", errTitle(title, e), msg);
+      },
+
+      init: async () => {
+        api.onSessionLost(() => {
+          if (get().authed) {
+            get().toast("in", "Phiên đăng nhập đã hết hạn", "Vui lòng đăng nhập lại.");
+            void get().logout();
+          }
+        });
+        const savedSym = ls.get("sym");
+        if (savedSym) set({ sym: savedSym });
+        const ok = await api.restoreSession();
+        set({ authed: ok });
+        if (ok) await get().refreshAccounts();
+      },
+      login: async (u, p) => {
+        try {
+          await api.login(u, p);
+        } catch (e) {
+          get().fail("Đăng nhập thất bại", e);
+          return false;
+        }
+        set({ authed: true });
+        await get().refreshAccounts();
+        return true;
+      },
+      logout: async () => {
+        connSeq++;
+        stopSocket();
+        await api.logout();
+        set((s) => {
+          s.authed = false;
+          s.accounts = [];
+          s.accountsLoaded = false;
+          s.acct = null;
+          s.rules = {};
+          s.rulesTestnet = null;
+          Object.assign(s, EMPTY_ACCOUNT_DATA);
+        });
+      },
+      refreshAccounts: async () => {
+        try {
+          const list = await accountsApi.list();
+          set((s) => {
+            s.accounts = list;
+            s.accountsLoaded = true;
+          });
+        } catch (e) {
+          get().fail("Không tải được danh sách tài khoản", e);
+          return;
+        }
+        const s = get();
+        const current = s.accounts.find((a) => a.id === s.acct && a.is_active);
+        if (current) {
+          if (s.wsState === "failed") void connectAccount(current.id);
+          return;
+        }
+        const saved = s.accounts.find((a) => a.id === ls.get("acct") && a.is_active);
+        const next = saved ?? s.accounts.find((a) => a.is_active);
+        await connectAccount(next?.id ?? null);
+      },
+      switchAcct: (id) => {
+        if (id === get().acct) return;
+        void connectAccount(id);
+        get().toast("in", "Đã chuyển tài khoản", get().accounts.find((a) => a.id === id)?.label);
+      },
+
       setView: (v) => set({ view: v }),
-      setSym: (sym) => set({ sym }),
+      setSym: (sym) => {
+        set({ sym });
+        ls.set("sym", sym);
+        syncSymbols();
+        void get().refreshTicker();
+        void loadSymbolConfig(sym);
+      },
       setTab: (tab) => set({ tab }),
       setHist: (hist) => set({ hist }),
       setRange: (range) => set({ range }),
       toggleHide: () => set((s) => ({ hide: !s.hide })),
       toggleCollapsed: () => set((s) => ({ collapsed: !s.collapsed })),
       toggleTheme: () => set((s) => ({ theme: s.theme === "dark" ? "light" : "dark" })),
-      switchAcct: (id) => {
-        set({ acct: id });
-        get().toast("in", "Đã chuyển tài khoản", get().keys.find((k) => k.id === id)?.label);
-      },
-      tick: () =>
-        set((s) => {
-          (Object.keys(s.prices) as Sym[]).forEach((k) => {
-            const p = s.prices[k];
-            p.last *= 1 + (Math.random() - 0.495) * 0.0005;
-            p.hi = Math.max(p.hi, p.last);
-            p.lo = Math.min(p.lo, p.last);
-          });
-          s.ping = clamp(s.ping + Math.round((Math.random() - 0.5) * 8), 14, 58);
-        }),
-      setRc: (v) => set({ rc: v }),
-      setMargMode: (m) => {
-        set((s) => {
-          s.marg[s.sym] = m;
-        });
-        get().toast("ok", "Margin mode", `${get().sym}: ${m}`);
-      },
-      togglePosMode: () => {
-        set((s) => {
-          s.posMode = s.posMode === "One-Way" ? "Hedge" : "One-Way";
-        });
-        const m = get().posMode;
-        get().toast("in", "Position Mode", m === "Hedge" ? "Hedge Mode: cho phép Long & Short đồng thời." : "One-Way Mode");
-      },
-      setLev: (v) => {
-        set((s) => {
-          s.lev[s.sym] = v;
-        });
-        get().toast("ok", "Đã đổi đòn bẩy", `${get().sym}: ${v}x`);
+
+      refreshTicker: async () => {
+        const a = account();
+        const sym = get().sym;
+        if (!a) return;
+        try {
+          const t = await marketApi.ticker(sym, a.is_testnet);
+          set((s) => void (s.tickers[sym] = t));
+        } catch {
+          /* ticker is best effort; mark price keeps streaming */
+        }
       },
 
-      placeOrder: ({ side, form, price, coin, cost }) => {
+      /** REST load of balance / positions / orders (initial paint, and fallback while the WS is down). */
+      loadRest: async () => {
+        const id = get().acct;
+        if (!id) return;
+        const [bal, pos, ord, mode] = await Promise.allSettled([
+          futuresApi.balance(id),
+          futuresApi.positions(id),
+          futuresApi.openOrders(id),
+          futuresApi.positionMode(id),
+        ]);
+        if (get().acct !== id) return;
+        const failed = [bal, pos, ord].find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
+        if (failed) get().fail("Không tải được dữ liệu tài khoản", failed.reason);
+        set((s) => {
+          if (get().wsState === "live" && s.loaded) return; // snapshot is newer than this REST data
+          if (bal.status === "fulfilled") s.balance = bal.value;
+          if (pos.status === "fulfilled") s.positions = pos.value.map(fromApiPosition);
+          if (ord.status === "fulfilled") s.orders = ord.value.map(fromRestOrder);
+          if (mode.status === "fulfilled") s.posMode = mode.value.dual_side_position ? "Hedge" : "One-Way";
+          s.loaded = true;
+        });
+        if (mode.status === "fulfilled") set((s) => void (s.posMode = mode.value.dual_side_position ? "Hedge" : "One-Way"));
+        if (pos.status === "fulfilled") learnSymbolSettings(pos.value.map(fromApiPosition));
+        syncSymbols();
+        void loadSymbolConfig(get().sym);
+      },
+
+      setMargMode: async (m) => {
+        const id = needAcct();
+        if (!id) return false;
+        const sym = get().sym;
+        const ok = await run("margin", "Đổi Margin mode thất bại", () => futuresApi.setMarginType(id, sym, m === "Isolated" ? "ISOLATED" : "CROSSED"));
+        if (ok) {
+          set((s) => void (s.marg[sym] = m));
+          get().toast("ok", "Margin mode", `${sym}: ${m}`);
+        }
+        return ok;
+      },
+      togglePosMode: async () => {
+        const id = needAcct();
+        if (!id) return false;
+        const hedge = get().posMode === "One-Way";
+        const ok = await run("posmode", "Đổi Position Mode thất bại", () => futuresApi.setPositionMode(id, hedge));
+        if (ok) {
+          set((s) => void (s.posMode = hedge ? "Hedge" : "One-Way"));
+          get().toast("in", "Position Mode", hedge ? "Hedge Mode: cho phép Long & Short đồng thời." : "One-Way Mode");
+        }
+        return ok;
+      },
+      setLev: async (v) => {
+        const id = needAcct();
+        if (!id) return false;
+        const sym = get().sym;
+        const ok = await run("leverage", "Đổi đòn bẩy thất bại", () => futuresApi.setLeverage(id, sym, v));
+        if (ok) {
+          set((s) => {
+            s.lev[sym] = v;
+            s.positions.forEach((p) => p.sym === sym && (p.lev = v));
+          });
+          get().toast("ok", "Đã đổi đòn bẩy", `${sym}: ${v}x`);
+          scheduleResync();
+        }
+        return ok;
+      },
+
+      placeOrder: async ({ side, form, price, coin }) => {
+        const id = needAcct();
+        if (!id) return false;
         const s = get();
-        const { toast } = s;
-        const key = s.keys.find((k) => k.id === s.acct && k.active);
-        if (!key) return toast("er", "Chưa có tài khoản", "Hãy thêm hoặc bật một API Key."), false;
-        if (coin <= 0) return toast("er", "Khối lượng không hợp lệ", "Nhập Size hoặc chọn % khả dụng."), false;
-        if (!key.fut) return toast("er", "API Error -2015", "Key thiếu quyền Enable Futures."), false;
-        const lev = s.lev[s.sym];
-        const m = acctMetrics(s.data[s.acct], s.prices, s.lev);
-        if (!form.reduce && cost > m.av)
-          return toast("er", "Margin is insufficient", `Cần ${fmt(cost)} USDT, khả dụng ${fmt(m.av)} USDT. (-2019)`), false;
-
-        const info = s.prices[s.sym];
-        const d = side === "buy" ? "long" : "short";
+        const sym = s.sym;
+        const type = ORDER_TYPE[form.type];
+        const size = num(form.size);
+        if (size <= 0 || coin <= 0) {
+          s.toast("er", "Khối lượng không hợp lệ", "Nhập Size hoặc chọn % khả dụng.");
+          return false;
+        }
         const dd = side === "buy" ? 1 : -1;
-        const tp = num(form.tp);
-        const sl = num(form.sl);
-        let tpP = 0;
-        let slP = 0;
-        if (form.tpsl) {
-          tpP = tp ? (form.tpMode === "price" ? tp : price * (1 + (dd * tp) / 100 / lev)) : 0;
-          slP = sl ? (form.tpMode === "price" ? sl : price * (1 - (dd * Math.abs(sl)) / 100 / lev)) : 0;
-          if (tpP && (dd > 0 ? tpP <= price : tpP >= price))
-            return toast("er", "TP không hợp lệ", `Giá TP phải ${dd > 0 ? "cao" : "thấp"} hơn giá vào lệnh.`), false;
-          if (slP && (dd > 0 ? slP >= price : slP <= price))
-            return toast("er", "SL không hợp lệ", `Giá SL phải ${dd > 0 ? "thấp" : "cao"} hơn giá vào lệnh.`), false;
+        const lev = s.lev[sym] || 1;
+        const dp = dpOf(sym);
+        const working = form.trig === "Mark" ? "MARK_PRICE" : "CONTRACT_PRICE";
+
+        const body: api.OrderBody = { symbol: sym, side: side === "buy" ? "BUY" : "SELL", type };
+        if (form.unit === "USDT") body.quote_amount = dstr(size);
+        else body.quantity = dstr(size);
+        if (type === "LIMIT" || type === "STOP") {
+          if (!num(form.price)) {
+            s.toast("er", "Thiếu giá", "Nhập giá cho lệnh Limit.");
+            return false;
+          }
+          body.price = dstr(num(form.price));
+          body.time_in_force = "GTC";
+        }
+        if (type === "STOP" || type === "STOP_MARKET") {
+          if (!num(form.stop)) {
+            s.toast("er", "Thiếu giá kích hoạt", "Nhập Trigger price cho lệnh Stop.");
+            return false;
+          }
+          body.stop_price = dstr(num(form.stop));
+          body.working_type = working;
+        }
+        if (type === "TRAILING_STOP_MARKET") {
+          body.callback_rate = dstr(num(form.callback) || 1);
+          if (num(form.activation)) body.activation_price = dstr(num(form.activation));
+          body.working_type = working;
+        }
+        if (s.posMode === "Hedge") {
+          // hedge mode rejects reduceOnly: closing a LONG means SELL on the LONG leg
+          body.position_side = form.reduce ? (side === "buy" ? "SHORT" : "LONG") : side === "buy" ? "LONG" : "SHORT";
+        } else if (form.reduce) body.reduce_only = true;
+
+        if (form.tpsl && !form.reduce) {
+          const tp = num(form.tp);
+          const sl = num(form.sl);
+          const tpP = tp ? (form.tpMode === "price" ? tp : price * (1 + (dd * tp) / 100 / lev)) : 0;
+          const slP = sl ? (form.tpMode === "price" ? sl : price * (1 - (dd * Math.abs(sl)) / 100 / lev)) : 0;
+          if (tpP && (dd > 0 ? tpP <= price : tpP >= price)) {
+            s.toast("er", "TP không hợp lệ", `Giá TP phải ${dd > 0 ? "cao" : "thấp"} hơn giá vào lệnh.`);
+            return false;
+          }
+          if (slP && (dd > 0 ? slP >= price : slP <= price)) {
+            s.toast("er", "SL không hợp lệ", `Giá SL phải ${dd > 0 ? "thấp" : "cao"} hơn giá vào lệnh.`);
+            return false;
+          }
+          if (tpP) body.take_profit = { stop_price: tpP.toFixed(dp), working_type: working };
+          if (slP) body.stop_loss = { stop_price: slP.toFixed(dp), working_type: working };
         }
 
-        let note: [ToastItem["type"], string, string] | null = null;
-        let err: string | null = null;
-        let goOrders = false;
-        set((st) => {
-          const a = acc(st)!;
-          const pos = a.positions.find((p) => p.sym === st.sym);
-          if (form.type === "Market") {
-            if (form.reduce) {
-              if (!pos || pos.side === d) {
-                err = "Không có vị thế ngược chiều để giảm. (-2022)";
-                return;
-              }
-              pos.size = Math.max(0, pos.size - coin);
-              pos.margin = (pos.size * pos.entry) / pos.lev;
-              if (pos.size <= 1e-9) a.positions = a.positions.filter((x) => x !== pos);
-            } else if (pos && pos.side === d) {
-              const ns = pos.size + coin;
-              pos.entry = (pos.entry * pos.size + price * coin) / ns;
-              pos.size = ns;
-              pos.margin = (ns * pos.entry) / pos.lev;
-              if (tpP) pos.tp = tpP;
-              if (slP) pos.sl = slP;
-            } else if (pos) {
-              note = ["in", "One-Way mode", "Vị thế ngược chiều sẽ được giảm/đảo."];
-              pos.size -= coin;
-              if (pos.size <= 0) a.positions = a.positions.filter((x) => x !== pos);
-              else pos.margin = (pos.size * pos.entry) / pos.lev;
-            } else
-              a.positions.push({ id: ++uid, sym: st.sym, side: d, lev, mode: st.marg[st.sym], size: +coin.toFixed(4), entry: price, margin: cost, tp: tpP || 0, sl: slP || 0 });
+        let res: Awaited<ReturnType<typeof futuresApi.placeOrder>> | undefined;
+        const ok = await run("place", "Đặt lệnh thất bại", async () => {
+          res = await futuresApi.placeOrder(id, body);
+        });
+        if (!ok || !res) return false;
+        const qty = res.normalized?.quantity ?? dstr(coin, 8);
+        get().toast("ok", type === "MARKET" ? "Market order đã gửi" : "Đặt lệnh thành công", `${form.type} ${side === "buy" ? "Buy" : "Sell"} ${qty} ${baseOf(sym)}`);
+        if (res.take_profit_error) get().toast("er", errTitle("Đặt TP thất bại", { code: null, ...res.take_profit_error }), res.take_profit_error.detail ?? "");
+        if (res.stop_loss_error) get().toast("er", errTitle("Đặt SL thất bại", { code: null, ...res.stop_loss_error }), res.stop_loss_error.detail ?? "");
+        set((st) => void (st.tab = type === "MARKET" ? "positions" : "orders"));
+        if (get().wsState !== "live") void get().loadRest();
+        return true;
+      },
+
+      editTpSl: async (id, tp, sl) => {
+        const acct = needAcct();
+        const p = findPos(id);
+        if (!acct || !p) return false;
+        if (!tp && !sl && !p.tp && !p.sl) return true;
+        const wt = (x: typeof p.tp) => x?.workingType ?? "MARK_PRICE";
+        const ok = await run("tpsl:" + id, "Cập nhật TP/SL thất bại", () =>
+          futuresApi.setTpSl(acct, {
+            symbol: p.sym,
+            position_side: psArg(p),
+            take_profit: tp ? { stop_price: dstr(tp), working_type: wt(p.tp) } : undefined,
+            stop_loss: sl ? { stop_price: dstr(sl), working_type: wt(p.sl) } : undefined,
+            cancel_take_profit: !tp && !!p.tp,
+            cancel_stop_loss: !sl && !!p.sl,
+          }),
+        );
+        if (ok) {
+          const dp = dpOf(p.sym);
+          get().toast("ok", "Cập nhật TP/SL thành công", `${p.sym}: TP ${tp ? fmt(tp, dp) : "—"} · SL ${sl ? fmt(sl, dp) : "—"}`);
+          scheduleResync();
+        }
+        return ok;
+      },
+      removeCond: async (id, kind) => {
+        const acct = needAcct();
+        const p = findPos(id);
+        if (!acct || !p) return false;
+        const ok = await run("tpsl:" + id + kind, "Hủy " + kind.toUpperCase() + " thất bại", () =>
+          futuresApi.setTpSl(acct, {
+            symbol: p.sym,
+            position_side: psArg(p),
+            cancel_take_profit: kind === "tp",
+            cancel_stop_loss: kind === "sl",
+          }),
+        );
+        if (ok) {
+          get().toast("ok", "Đã hủy " + kind.toUpperCase(), p.sym);
+          scheduleResync();
+        }
+        return ok;
+      },
+      closeMarket: async (id) => {
+        const acct = needAcct();
+        const p = findPos(id);
+        if (!acct || !p) return false;
+        const ok = await run("close:" + id, "Đóng vị thế thất bại", () =>
+          futuresApi.closePosition(acct, { symbol: p.sym, position_side: psArg(p), type: "MARKET", percent: "100" }),
+        );
+        if (ok) get().toast("ok", "Đã gửi lệnh đóng vị thế (Market)", p.sym);
+        return ok;
+      },
+      closeLimit: async (id, pct, price) => {
+        const acct = needAcct();
+        const p = findPos(id);
+        if (!acct || !p) return false;
+        if (pct <= 0 || pct > 100 || price <= 0) {
+          get().toast("er", "Giá trị không hợp lệ", "Kiểm tra giá và % khối lượng (0–100).");
+          return false;
+        }
+        const ok = await run("close:" + id, "Đặt lệnh đóng Limit thất bại", () =>
+          futuresApi.closePosition(acct, { symbol: p.sym, position_side: psArg(p), type: "LIMIT", percent: dstr(pct), price: dstr(price) }),
+        );
+        if (ok) {
+          get().toast("ok", "Đặt lệnh đóng Limit", `${p.sym} · ${pct}% @ ${fmt(price, dpOf(p.sym))}`);
+          set((s) => void (s.tab = "orders"));
+        }
+        return ok;
+      },
+      closeAll: async () => {
+        const acct = needAcct();
+        if (!acct) return false;
+        let res: unknown;
+        const ok = await run("closeall", "Đóng tất cả vị thế thất bại", async () => {
+          res = await futuresApi.closeAll(acct);
+        });
+        if (!ok) return false;
+        const r = res as { total: number; closed: number; failed: number; results: { symbol: string; status: string; error?: { code: number | null; message: string } }[] };
+        if (r.failed > 0) {
+          get().toast("er", `Đóng ${r.closed}/${r.total} vị thế`, "Một số vị thế không đóng được:");
+          r.results.filter((x) => x.status === "failed").forEach((x) => get().toast("er", `${x.symbol}${x.error?.code ? ` (${x.error.code})` : ""}`, x.error?.message));
+        } else get().toast("ok", "Đã đóng tất cả vị thế", `${r.closed} vị thế (Market)`);
+        return true;
+      },
+      cancelAll: async () => {
+        const acct = needAcct();
+        if (!acct) return false;
+        const syms = Array.from(new Set(get().orders.map((o) => o.sym)));
+        const results: PromiseSettledResult<unknown>[] = [];
+        const ok = await run("cancelall", "Hủy tất cả lệnh thất bại", async () => {
+          results.push(...(await Promise.allSettled(syms.map((sy) => futuresApi.cancelAll(acct, sy)))));
+        });
+        if (!ok) return false;
+        const bad = results.map((r, i) => ({ r, sym: syms[i] })).filter((x) => x.r.status === "rejected");
+        bad.forEach((x) => get().fail(`Hủy lệnh ${x.sym} thất bại`, (x.r as PromiseRejectedResult).reason));
+        if (bad.length < syms.length) get().toast("ok", "Đã hủy tất cả lệnh", `${syms.length - bad.length}/${syms.length} hợp đồng`);
+        return bad.length === 0;
+      },
+      cancelOrder: async (oid) => {
+        const acct = needAcct();
+        const o = get().orders.find((x) => x.id === oid);
+        if (!acct || !o) return false;
+        const ok = await run("cancel:" + oid, "Hủy lệnh thất bại", () => futuresApi.cancelOrder(acct, oid, o.sym));
+        if (ok) get().toast("ok", "Đã hủy lệnh", `${o.sym} · #${oid}`);
+        return ok;
+      },
+      modifyOrder: async (oid, price, amt) => {
+        const acct = needAcct();
+        const o = get().orders.find((x) => x.id === oid);
+        if (!acct || !o) return false;
+        if (price <= 0 || amt <= o.filled) {
+          get().toast("er", "Giá trị không hợp lệ", "Amount phải lớn hơn phần đã khớp.");
+          return false;
+        }
+        const ok = await run("modify:" + oid, "Sửa lệnh thất bại", () =>
+          futuresApi.amendOrder(acct, oid, { symbol: o.sym, side: o.side === "buy" ? "BUY" : "SELL", quantity: dstr(amt), price: dstr(price) }),
+        );
+        if (ok) get().toast("ok", "Sửa lệnh thành công", `${o.sym} @ ${fmt(price, dpOf(o.sym))}`);
+        return ok;
+      },
+      adjustMargin: async (id, v, add) => {
+        const acct = needAcct();
+        const p = findPos(id);
+        if (!acct || !p) return false;
+        if (v <= 0) {
+          get().toast("er", "Số tiền không hợp lệ");
+          return false;
+        }
+        const ok = await run("margin:" + id, add ? "Thêm ký quỹ thất bại" : "Giảm ký quỹ thất bại", () =>
+          futuresApi.adjustMargin(acct, { symbol: p.sym, amount: dstr(v), action: add ? "add" : "reduce", position_side: psArg(p) }),
+        );
+        if (ok) {
+          get().toast("ok", add ? "Đã thêm ký quỹ" : "Đã giảm ký quỹ", `${p.sym}: ${fmt(v)} USDT`);
+          scheduleResync();
+        }
+        return ok;
+      },
+
+      saveKey: async (id, f) => {
+        const mode = f.testnet;
+        let saved: ApiAccount | undefined;
+        const ok = await run("savekey", id ? "Cập nhật API Key thất bại" : "Thêm API Key thất bại", async () => {
+          if (id) {
+            const body: api.AccountInput = { label: f.label };
+            if (f.rotate) Object.assign(body, { api_key: f.key.trim(), api_secret: f.secret.trim(), is_testnet: mode });
+            saved = await accountsApi.update(id, body);
           } else {
-            goOrders = true;
-            const trigV = num(form.stop) || price;
-            a.orders.unshift({
-              id: ++uid,
-              t: Date.now(),
-              sym: st.sym,
-              type: form.type,
-              side,
-              price,
-              amt: +coin.toFixed(4),
-              filled: 0,
-              trig: form.type.startsWith("Stop") ? `Mark ${side === "buy" ? "≥" : "≤"} ${fmt(trigV, info.dp)}` : "—",
-              reduce: form.reduce,
-            });
-            if (goOrders) st.tab = "orders";
+            saved = await accountsApi.create({ label: f.label, api_key: f.key.trim(), api_secret: f.secret.trim(), is_testnet: mode, is_active: true });
           }
         });
-        if (err) return toast("er", "ReduceOnly rejected", err), false;
-        if (note) toast(...(note as [ToastItem["type"], string, string]));
-        if (form.type === "Market")
-          toast("ok", "Market order filled", `${side === "buy" ? "Long" : "Short"} ${coin.toFixed(4)} ${info.base} @ ${fmt(price, info.dp)}`);
-        else toast("ok", "Đặt lệnh thành công", `${form.type} ${side === "buy" ? "Buy" : "Sell"} ${coin.toFixed(4)} ${info.base} @ ${fmt(price, info.dp)}`);
+        if (!ok || !saved) return false;
+        get().toast("ok", id ? "Đã cập nhật API Key" : "Đã thêm API Key", f.label);
+        const wasCurrent = id === get().acct;
+        if (wasCurrent && f.rotate) set((s) => void (s.rulesTestnet = null));
+        await get().refreshAccounts();
+        if (!id && saved) void get().testKey(saved.id);
         return true;
       },
-
-      editTpSl: (id, tp, sl) => {
-        let sym: Sym = "BTCUSDT";
-        set((s) => {
-          const p = acc(s)?.positions.find((x) => x.id === id);
-          if (!p) return;
-          p.tp = tp;
-          p.sl = sl;
-          sym = p.sym;
-        });
-        const dp = get().prices[sym].dp;
-        get().toast("ok", "Cập nhật TP/SL thành công", `${sym}: TP ${tp ? fmt(tp, dp) : "—"} · SL ${sl ? fmt(sl, dp) : "—"}`);
+      toggleKey: async (id) => {
+        const a = get().accounts.find((x) => x.id === id);
+        if (!a) return;
+        const ok = await run("toggle:" + id, "Đổi trạng thái key thất bại", () => accountsApi.update(id, { is_active: !a.is_active }));
+        if (!ok) return;
+        get().toast("in", a.is_active ? "Key đã tắt" : "Key đã bật", a.label);
+        if (a.is_active && id === get().acct) await connectAccount(null);
+        await get().refreshAccounts();
       },
-      removeCond: (id, kind) => {
-        let sym = "";
-        set((s) => {
-          const p = acc(s)?.positions.find((x) => x.id === id);
-          if (p) {
-            p[kind] = 0;
-            sym = p.sym;
-          }
+      testKey: async (id) => {
+        const a = get().accounts.find((x) => x.id === id);
+        let r: Awaited<ReturnType<typeof accountsApi.test>> | undefined;
+        const ok = await run("test:" + id, "Test kết nối thất bại", async () => {
+          r = await accountsApi.test(id);
         });
-        get().toast("ok", "Đã hủy " + kind.toUpperCase(), sym);
-      },
-      closeMarket: (id) => {
-        const s0 = get();
-        const p = s0.data[s0.acct].positions.find((x) => x.id === id);
-        if (!p) return;
-        let r = 0;
-        set((s) => {
-          r = closePos(acc(s)!, id, markOf(s.prices, p.sym), p.size);
-        });
-        get().toast("ok", "Đóng vị thế (Market)", `${p.sym} · Realized ${sg(r)} USDT`);
-      },
-      closeLimit: (id, pct, price) => {
-        const s0 = get();
-        const p = s0.data[s0.acct].positions.find((x) => x.id === id);
-        if (!p) return false;
-        const pc = clamp(pct, 0, 100);
-        if (!pc || !price) return s0.toast("er", "Giá trị không hợp lệ", "Kiểm tra giá và % khối lượng."), false;
-        set((s) => {
-          acc(s)!.orders.unshift({ id: ++uid, t: Date.now(), sym: p.sym, type: "Limit", side: p.side === "long" ? "sell" : "buy", price, amt: +((p.size * pc) / 100).toFixed(4), filled: 0, trig: "—", reduce: true });
-          s.tab = "orders";
-        });
-        get().toast("ok", "Đặt lệnh đóng Limit", `${p.sym} · ${pc}% @ ${fmt(price, s0.prices[p.sym].dp)}`);
-        return true;
-      },
-      closeAll: () => {
-        let t = 0;
-        set((s) => {
-          const a = acc(s)!;
-          [...a.positions].forEach((p) => {
-            t += closePos(a, p.id, markOf(s.prices, p.sym), p.size);
-          });
-        });
-        get().toast("ok", "Đã đóng tất cả vị thế", `Realized ${sg(t)} USDT`);
-      },
-      cancelAll: () => {
-        set((s) => {
-          acc(s)!.orders = [];
-        });
-        get().toast("ok", "Đã hủy tất cả lệnh", "Margin được giải phóng.");
-      },
-      cancelOrder: (id) => {
-        set((s) => {
-          const a = acc(s)!;
-          a.orders = a.orders.filter((o) => o.id !== id);
-        });
-        get().toast("ok", "Đã hủy lệnh", "Order #" + id);
-      },
-      modifyOrder: (id, price, amt) => {
-        const s0 = get();
-        const o = s0.data[s0.acct].orders.find((x) => x.id === id);
-        if (!o) return false;
-        if (price <= 0 || amt <= o.filled)
-          return s0.toast("er", "Giá trị không hợp lệ", "Amount phải lớn hơn phần đã khớp."), false;
-        set((s) => {
-          const x = acc(s)!.orders.find((y) => y.id === id)!;
-          x.price = price;
-          x.amt = amt;
-        });
-        s0.toast("ok", "Sửa lệnh thành công", `${o.sym} @ ${fmt(price, s0.prices[o.sym].dp)}`);
-        return true;
-      },
-      adjustMargin: (id, v, add) => {
-        const s0 = get();
-        const p = s0.data[s0.acct].positions.find((x) => x.id === id);
-        if (!p) return false;
-        if (v <= 0) return s0.toast("er", "Số tiền không hợp lệ"), false;
-        if (add && v > acctMetrics(s0.data[s0.acct], s0.prices, s0.lev).av)
-          return s0.toast("er", "Margin is insufficient", "Không đủ số dư khả dụng. (-2019)"), false;
-        if (!add && v >= p.margin * 0.5) return s0.toast("er", "Không thể giảm", "Tối đa 50% ký quỹ hiện tại."), false;
-        set((s) => {
-          const x = acc(s)!.positions.find((y) => y.id === id)!;
-          x.margin += add ? v : -v;
-          x.lev = Math.max(1, Math.round((x.size * x.entry) / x.margin));
-        });
-        get().toast("ok", add ? "Đã thêm ký quỹ" : "Đã giảm ký quỹ", `${p.sym}: ${fmt(v)} USDT`);
-        return true;
-      },
-
-      saveKey: (id, f) => {
-        if (id) {
-          set((s) => {
-            Object.assign(s.keys.find((x) => x.id === id)!, f);
-          });
-          get().toast("ok", "Đã cập nhật API Key", f.label);
-        } else {
-          const nid = "k" + ++uid;
-          set((s) => {
-            s.keys.push({ id: nid, ...f, fut: true, active: true, ver: "Vừa xong" });
-            s.data[nid] = { wallet: 1000, positions: [], orders: [], real: 0 };
-            if (!s.keys.find((x) => x.id === s.acct && x.active)) s.acct = nid;
-          });
-          get().toast("ok", "Đã thêm API Key", "Kết nối thành công · Enable Futures ✓");
+        if (!ok || !r) return;
+        if (r.ok) get().toast("ok", "Kết nối thành công", `${a?.label ?? ""} · Enable Futures ✓`);
+        else get().toast("er", r.binance_code ? `Kết nối thất bại (${r.binance_code})` : "Kết nối thất bại", r.message);
+        try {
+          const list = await accountsApi.list();
+          set((s) => void (s.accounts = list));
+        } catch {
+          /* list refresh is cosmetic (last verified time) */
         }
       },
-      toggleKey: (id) => {
-        set((s) => {
-          const k = s.keys.find((x) => x.id === id)!;
-          k.active = !k.active;
-          if (!k.active && s.acct === k.id) s.acct = firstActive(s);
-          else if (k.active && !s.keys.find((x) => x.id === s.acct && x.active)) s.acct = k.id;
-        });
-        const k = get().keys.find((x) => x.id === id)!;
-        get().toast("in", k.active ? "Key đã bật" : "Key đã tắt", k.label);
-      },
-      testKey: (id) => {
-        const k = get().keys.find((x) => x.id === id)!;
-        if (k.fut) {
-          set((s) => {
-            s.keys.find((x) => x.id === id)!.ver = "Vừa xong";
-          });
-          get().toast("ok", "Kết nối thành công", `${k.label} · ${get().ping}ms · Enable Futures ✓`);
-        } else
-          get().toast("er", "API Error -2015", "Invalid API-key, IP, or permissions for action. Kiểm tra quyền Enable Futures & IP Whitelist.");
-      },
-      copyKey: (id) => {
-        const k = get().keys.find((x) => x.id === id)!;
-        navigator.clipboard?.writeText(k.key).catch(() => {});
-        get().toast("in", "Đã copy API Key", maskKey(k.key));
-      },
-      deleteKey: (id) => {
-        const k = get().keys.find((x) => x.id === id)!;
-        set((s) => {
-          s.keys = s.keys.filter((x) => x.id !== id);
-          if (s.acct === id) s.acct = firstActive(s);
-        });
-        get().toast("ok", "Đã xóa API Key", k.label);
+      deleteKey: async (id) => {
+        const a = get().accounts.find((x) => x.id === id);
+        const ok = await run("delete:" + id, "Xóa API Key thất bại", () => accountsApi.remove(id));
+        if (!ok) return false;
+        get().toast("in", "Đã xóa API Key", a?.label);
+        if (id === get().acct) await connectAccount(null);
+        await get().refreshAccounts();
+        return true;
       },
     };
   }),
 );
 
-export function useAcc() {
-  return useStore((s) => {
-    const ok = s.keys.find((k) => k.id === s.acct && k.active);
-    return (ok && s.data[s.acct]) || EMPTY_ACC;
-  });
-}
-export const useActiveKey = () => useStore((s) => s.keys.find((k) => k.id === s.acct && k.active));
+export const useActiveAccount = () => useStore((s) => s.accounts.find((a) => a.id === s.acct && a.is_active));
+export const dpFor = (rules: Record<string, SymbolRules>, sym: string) => rules[sym]?.price_precision ?? 2;
+export const baseFor = (rules: Record<string, SymbolRules>, sym: string) => rules[sym]?.base_asset ?? sym.replace(/USDT$/, "");

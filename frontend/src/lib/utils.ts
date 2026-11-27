@@ -14,8 +14,14 @@ export const num = (v: string | number | undefined) => {
   const x = parseFloat(String(v ?? ""));
   return isNaN(x) ? 0 : x;
 };
-export const maskKey = (k: string) => k.slice(0, 9) + "..." + k.slice(-4);
-export const rng = (seed: number) => {
-  let x = seed;
-  return () => (x = (x * 16807) % 2147483647) / 2147483647;
+export const maskKey = (k: string) => (k.includes("...") || k.length < 14 ? k : k.slice(0, 4) + "..." + k.slice(-4));
+/** Plain decimal string for API payloads (no exponent, no trailing zeros). */
+export const dstr = (v: number, max = 12) => {
+  const s = v.toFixed(max);
+  return s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s;
+};
+export const tsFmt = (ms: number) => {
+  const d = new Date(ms);
+  const p = (x: number) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 };

@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronDown, TriangleAlert } from "lucide-react";
-import { useAcc, useStore, type EntryForm } from "@/store/useStore";
-import { acctMetrics, markOf } from "@/lib/calc";
+import { ChevronDown, Loader2, TriangleAlert } from "lucide-react";
+import { useActiveAccount, useStore, type EntryForm } from "@/store/useStore";
+import { acctMetrics } from "@/lib/calc";
 import { clamp, cn, fmt, num, sg } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/switch";
@@ -12,23 +12,41 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { mask } from "@/components/layout/topbar";
 
 const OT = ["Limit", "Market", "Stop Limit", "Stop Market", "Trailing Stop"];
-const INIT: EntryForm = { type: "Limit", unit: "USDT", size: "", price: "", stop: "", pct: 0, tpsl: false, tpMode: "price", tp: "", sl: "", trig: "Mark", reduce: false };
+const INIT: EntryForm = {
+  type: "Limit",
+  unit: "USDT",
+  size: "",
+  price: "",
+  stop: "",
+  callback: "1",
+  activation: "",
+  pct: 0,
+  tpsl: false,
+  tpMode: "price",
+  tp: "",
+  sl: "",
+  trig: "Mark",
+  reduce: false,
+};
 
 function LeveragePopover() {
-  const { sym, lev, setLev } = useStore();
+  const sym = useStore((s) => s.sym);
+  const cur = useStore((s) => s.lev[s.sym]);
+  const setLev = useStore((s) => s.setLev);
+  const busy = useStore((s) => !!s.busy.leverage);
   const [open, setOpen] = useState(false);
-  const [v, setV] = useState(lev[sym]);
+  const [v, setV] = useState(cur ?? 10);
   return (
     <Popover
       open={open}
       onOpenChange={(o) => {
-        if (o) setV(lev[sym]);
+        if (o) setV(cur ?? 10);
         setOpen(o);
       }}
     >
       <PopoverTrigger asChild>
-        <button data-od-id="leverage-btn" className="flex h-[30px] flex-1 items-center justify-center gap-1.5 rounded-md bg-panel2 px-3 font-bold hover:bg-line">
-          {lev[sym]}x <ChevronDown size={12} />
+        <button data-od-id="leverage-btn" aria-label={`Đòn bẩy ${sym}`} className="flex h-[30px] flex-1 items-center justify-center gap-1.5 rounded-md bg-panel2 px-3 font-bold hover:bg-line">
+          {cur ? `${cur}x` : "—"} <ChevronDown size={12} />
         </button>
       </PopoverTrigger>
       <PopoverContent>
@@ -42,50 +60,77 @@ function LeveragePopover() {
           ))}
         </div>
         <Note icon={<TriangleAlert size={14} />} className="text-[11px]">
-          Đòn bẩy cao làm giá thanh lý gần giá vào lệnh hơn. Đòn bẩy tối đa phụ thuộc quy mô vị thế.
+          Đòn bẩy cao làm giá thanh lý gần giá vào lệnh hơn. Đòn bẩy tối đa phụ thuộc quy mô vị thế (Binance sẽ từ chối nếu vượt mức cho phép).
         </Note>
-        <Button variant="primary" onClick={() => (setLev(v), setOpen(false))}>Xác nhận</Button>
+        <Button
+          variant="primary"
+          disabled={busy}
+          onClick={async () => {
+            if (await setLev(v)) setOpen(false);
+          }}
+        >
+          {busy && <Loader2 size={14} className="animate-spin" />} Xác nhận
+        </Button>
       </PopoverContent>
     </Popover>
   );
 }
 
 export function OrderEntry() {
-  const { sym, prices, lev: levs, marg, posMode, hide, setMargMode, togglePosMode, placeOrder } = useStore();
-  const acc = useAcc();
+  const sym = useStore((s) => s.sym);
+  const rule = useStore((s) => s.rules[s.sym]);
+  const ticker = useStore((s) => s.tickers[s.sym]);
+  const mark = useStore((s) => s.marks[s.sym]);
+  const levs = useStore((s) => s.lev);
+  const marg = useStore((s) => s.marg[s.sym] ?? "Cross");
+  const posMode = useStore((s) => s.posMode);
+  const hide = useStore((s) => s.hide);
+  const balance = useStore((s) => s.balance);
+  const positions = useStore((s) => s.positions);
+  const marks = useStore((s) => s.marks);
+  const placing = useStore((s) => !!s.busy.place);
+  const modeBusy = useStore((s) => !!s.busy.margin || !!s.busy.posmode);
+  const setMargMode = useStore((s) => s.setMargMode);
+  const togglePosMode = useStore((s) => s.togglePosMode);
+  const placeOrder = useStore((s) => s.placeOrder);
+  const account = useActiveAccount();
   const [f, setF] = useState<EntryForm>(INIT);
   const set = (p: Partial<EntryForm>) => setF((x) => ({ ...x, ...p }));
-  useEffect(() => setF((x) => ({ ...x, price: "", size: "", pct: 0 })), [sym]);
+  useEffect(() => setF((x) => ({ ...x, price: "", stop: "", activation: "", size: "", pct: 0 })), [sym]);
 
-  const s = prices[sym];
-  const lev = levs[sym];
-  const m = acctMetrics(acc, prices, levs);
-  const needP = !["Market", "Trailing Stop"].includes(f.type);
+  const dp = rule?.price_precision ?? 2;
+  const qdp = rule?.quantity_precision ?? 3;
+  const base = rule?.base_asset ?? sym.replace(/USDT$/, "");
+  const last = ticker?.last_price ?? mark?.mark ?? 0;
+  const lev = levs[sym] || 1;
+  const m = acctMetrics(balance, positions, marks);
+  const needP = !["Market", "Trailing Stop", "Stop Market"].includes(f.type);
   const needStop = ["Stop Limit", "Stop Market"].includes(f.type);
 
-  const p = needP ? num(f.price) || s.last : s.last;
+  const p = needP ? num(f.price) || last : last;
   const sz = num(f.size);
-  const coin = f.unit === "USDT" ? sz / p : sz;
+  const coin = p > 0 ? (f.unit === "USDT" ? sz / p : sz) : 0;
   const notional = coin * p;
   const cost = notional / lev;
   const max = m.av * lev;
   const liqL = p * (1 - 1 / lev + 0.004);
   const liqS = p * (1 + 1 / lev - 0.004);
+  const disabled = !account || placing || !last;
 
   const setSizeFromPct = (pct: number) => {
     const n = (max * pct) / 100;
-    set({ pct, size: n ? (f.unit === "USDT" ? n.toFixed(2) : (n / p).toFixed(sym === "BTCUSDT" ? 3 : 2)) : "" });
+    set({ pct, size: n && p ? (f.unit === "USDT" ? n.toFixed(2) : (n / p).toFixed(qdp)) : "" });
   };
   const switchUnit = () => {
     const u = f.unit === "USDT" ? "COIN" : "USDT";
-    set({ unit: u, size: coin ? (u === "USDT" ? notional.toFixed(2) : coin.toFixed(4)) : "" });
+    set({ unit: u, size: coin ? (u === "USDT" ? notional.toFixed(2) : coin.toFixed(qdp)) : "" });
   };
   const onSize = (v: string) => {
-    const c = f.unit === "USDT" ? num(v) / p : num(v);
+    const c = p ? (f.unit === "USDT" ? num(v) / p : num(v)) : 0;
     set({ size: v, pct: max ? clamp(Math.round(((c * p) / max) * 100), 0, 100) : 0 });
   };
-  const place = (side: "buy" | "sell") => {
-    if (placeOrder({ side, form: f, price: p, coin, cost })) set({ size: "", pct: 0, tp: "", sl: "" });
+  const place = async (side: "buy" | "sell") => {
+    if (await placeOrder({ side, form: f, price: p, coin, cost })) set({ size: "", pct: 0, tp: "", sl: "" });
   };
 
   const tp = num(f.tp);
@@ -93,13 +138,14 @@ export function OrderEntry() {
   const d = tp > p || (sl && sl < p) ? 1 : -1;
   const e = (x: number) => (x - p) * coin * d;
   const pnlTxt = (x: number) => `${sg(e(x))} USDT · ${sg(cost ? (e(x) / cost) * 100 : 0)}%`;
+  const ph = last ? fmt(last, dp) : "0.00";
 
   return (
     <aside className="flex flex-col gap-2.5 overflow-auto bg-panel p-3" data-od-id="order-entry" aria-label="Order entry">
       <div className="flex flex-wrap items-center gap-1.5">
-        <Seg accent fill ariaLabel="Margin mode" value={marg[sym]} onChange={setMargMode} options={["Cross", "Isolated"].map((x) => ({ value: x as "Cross", label: x }))} />
+        <Seg accent fill ariaLabel="Margin mode" value={marg} onChange={(v) => !modeBusy && account && void setMargMode(v)} options={["Cross", "Isolated"].map((x) => ({ value: x as "Cross", label: x }))} />
         <LeveragePopover />
-        <button onClick={togglePosMode} title="Đổi chế độ vị thế" className="h-[30px] rounded bg-acc-bg px-2.5 text-[11px] font-semibold text-acc-text hover:bg-acc hover:text-acc-fg">
+        <button disabled={modeBusy || !account} onClick={() => void togglePosMode()} title="Đổi chế độ vị thế" className="h-[30px] rounded bg-acc-bg px-2.5 text-[11px] font-semibold text-acc-text hover:bg-acc hover:text-acc-fg disabled:opacity-50">
           {posMode}
         </button>
       </div>
@@ -120,11 +166,11 @@ export function OrderEntry() {
 
       <div className="flex justify-between text-xs text-mut"><span>Khả dụng</span><b className="num text-fg">{mask(hide, fmt(m.av))} USDT</b></div>
 
-      {needStop && <Field label="Trigger" suffix="USDT" inputMode="decimal" placeholder={fmt(markOf(prices, sym), s.dp)} value={f.stop} onChange={(e) => set({ stop: e.target.value })} />}
+      {needStop && <Field label="Trigger" suffix="USDT" inputMode="decimal" placeholder={ph} value={f.stop} onChange={(e) => set({ stop: e.target.value })} />}
       {f.type === "Trailing Stop" && (
         <div className="grid grid-cols-2 gap-2.5">
-          <Field label="Callback" suffix="%" inputMode="decimal" defaultValue="1.0" />
-          <Field label="Act." inputMode="decimal" placeholder={fmt(markOf(prices, sym), s.dp)} />
+          <Field label="Callback" suffix="%" inputMode="decimal" value={f.callback} onChange={(e) => set({ callback: e.target.value })} />
+          <Field label="Act." inputMode="decimal" placeholder={ph} value={f.activation} onChange={(e) => set({ activation: e.target.value })} />
         </div>
       )}
       {needP ? (
@@ -132,13 +178,13 @@ export function OrderEntry() {
           label="Price"
           suffix="USDT"
           inputMode="decimal"
-          placeholder={fmt(s.last, s.dp)}
+          placeholder={ph}
           value={f.price}
           onChange={(e) => set({ price: e.target.value })}
-          trailing={<button className="rounded px-1 py-0.5 text-xs font-semibold text-acc-text hover:bg-acc-bg" onClick={() => set({ price: s.last.toFixed(s.dp) })}>Last</button>}
+          trailing={<button className="rounded px-1 py-0.5 text-xs font-semibold text-acc-text hover:bg-acc-bg" onClick={() => set({ price: last.toFixed(dp) })}>Last</button>}
         />
       ) : (
-        <Field label="Price" disabled value={f.type === "Market" ? "Market" : "Trailing"} readOnly />
+        <Field label="Price" disabled value={f.type === "Trailing Stop" ? "Trailing" : "Market"} readOnly />
       )}
       <Field
         label="Size"
@@ -148,7 +194,7 @@ export function OrderEntry() {
         onChange={(e) => onSize(e.target.value)}
         trailing={
           <button className="min-w-12 rounded px-1 py-0.5 text-xs font-semibold text-acc-text hover:bg-acc-bg" title="Đổi đơn vị" onClick={switchUnit}>
-            {f.unit === "USDT" ? "USDT" : s.base} ⇄
+            {f.unit === "USDT" ? "USDT" : base} ⇄
           </button>
         }
       />
@@ -180,8 +226,8 @@ export function OrderEntry() {
               </>
             ) : (
               <>
-                <Est k="TP → giá Long / Short"><b className="num text-up">{tp ? `${fmt(p * (1 + tp / 100 / lev), s.dp)} / ${fmt(p * (1 - tp / 100 / lev), s.dp)}` : "—"}</b></Est>
-                <Est k="SL → giá Long / Short"><b className="num text-dn">{sl ? `${fmt(p * (1 - Math.abs(sl) / 100 / lev), s.dp)} / ${fmt(p * (1 + Math.abs(sl) / 100 / lev), s.dp)}` : "—"}</b></Est>
+                <Est k="TP → giá Long / Short"><b className="num text-up">{tp ? `${fmt(p * (1 + tp / 100 / lev), dp)} / ${fmt(p * (1 - tp / 100 / lev), dp)}` : "—"}</b></Est>
+                <Est k="SL → giá Long / Short"><b className="num text-dn">{sl ? `${fmt(p * (1 - Math.abs(sl) / 100 / lev), dp)} / ${fmt(p * (1 + Math.abs(sl) / 100 / lev), dp)}` : "—"}</b></Est>
                 <Est k="PnL dự kiến TP / SL">
                   <b className="num">
                     {tp ? <span className="text-up">{sg((tp / 100) * cost)}</span> : "—"} / {sl ? <span className="text-dn">{sg((-Math.abs(sl) / 100) * cost)}</span> : "—"} USDT
@@ -198,15 +244,15 @@ export function OrderEntry() {
       <div className="flex flex-col gap-[5px] border-t border-line py-2 text-xs">
         <Row k="Cost (Ký quỹ)"><b className="num">{fmt(cost)} USDT</b></Row>
         <Row k="Max Open"><b className="num">{fmt(max)} USDT</b></Row>
-        <Row k="Est. Liq. Price (Long / Short)"><b className="num liq">{fmt(liqL, s.dp)} / {fmt(liqS, s.dp)}</b></Row>
+        <Row k="Est. Liq. Price (Long / Short)"><b className="num liq">{p ? `${fmt(liqL, dp)} / ${fmt(liqS, dp)}` : "—"}</b></Row>
       </div>
 
       <div className="mt-auto grid grid-cols-2 gap-2">
-        <button onClick={() => place("buy")} data-od-id="open-long" className="flex h-[46px] flex-col items-center justify-center rounded-lg bg-up text-sm font-bold leading-[1.15] text-on hover:bg-[#2fe39c]">
-          Open Long<small className="text-[10.5px] font-medium opacity-80">Buy</small>
+        <button disabled={disabled} onClick={() => void place("buy")} data-od-id="open-long" className="flex h-[46px] flex-col items-center justify-center rounded-lg bg-up text-sm font-bold leading-[1.15] text-on hover:bg-[#2fe39c] disabled:opacity-50">
+          {placing ? <Loader2 size={16} className="animate-spin" /> : <>Open Long<small className="text-[10.5px] font-medium opacity-80">Buy</small></>}
         </button>
-        <button onClick={() => place("sell")} data-od-id="open-short" className="flex h-[46px] flex-col items-center justify-center rounded-lg bg-dn text-sm font-bold leading-[1.15] text-on hover:bg-[#ff6a7e]">
-          Open Short<small className="text-[10.5px] font-medium opacity-80">Sell</small>
+        <button disabled={disabled} onClick={() => void place("sell")} data-od-id="open-short" className="flex h-[46px] flex-col items-center justify-center rounded-lg bg-dn text-sm font-bold leading-[1.15] text-on hover:bg-[#ff6a7e] disabled:opacity-50">
+          {placing ? <Loader2 size={16} className="animate-spin" /> : <>Open Short<small className="text-[10.5px] font-medium opacity-80">Sell</small></>}
         </button>
       </div>
     </aside>

@@ -1,25 +1,25 @@
 "use client";
 
-import { useMemo } from "react";
-import { useAcc, useStore } from "@/store/useStore";
+import { useEffect, useMemo, useState } from "react";
+import { futuresApi } from "@/lib/api";
+import { useActiveAccount, useStore } from "@/store/useStore";
 import { acctMetrics, ratioCls } from "@/lib/calc";
-import { clr, cn, fmt, rng, sg } from "@/lib/utils";
+import { clr, cn, fmt, sg } from "@/lib/utils";
+import type { PnlDay, PnlHistory } from "@/lib/types";
 import { Seg } from "@/components/ui/field";
 import { mask } from "@/components/layout/topbar";
-import type { Account } from "@/lib/types";
 
-function series(n: number) {
-  const r = rng(n * 31 + 7);
-  let v = 0;
-  return Array.from({ length: n }, () => ((v += (r() - 0.36) * 420), v));
-}
+const MAX_DAYS = 90;
+const pad = (x: number) => String(x).padStart(2, "0");
+const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 function LineChart({ d }: { d: number[] }) {
+  if (d.length < 2) return <div className="grid h-[230px] place-items-center text-mut">Chưa đủ dữ liệu PnL</div>;
   const W = 640, H = 230, pl = 48, pb = 22;
   const mn = Math.min(0, ...d);
-  const mx = Math.max(...d) * 1.08;
+  const mx = Math.max(0, ...d) * 1.08 || 1;
   const X = (i: number) => pl + (i / (d.length - 1)) * (W - pl - 8);
-  const Y = (v: number) => 8 + ((mx - v) / (mx - mn)) * (H - pb - 8);
+  const Y = (v: number) => 8 + ((mx - v) / (mx - mn || 1)) * (H - pb - 8);
   const pts = d.map((v, i) => `${X(i)},${Y(v)}`).join(" ");
   const last = d[d.length - 1];
   const col = last >= 0 ? "var(--up)" : "var(--dn)";
@@ -48,96 +48,139 @@ function LineChart({ d }: { d: number[] }) {
   );
 }
 
-function useCalendar(a: Account, acct: string, hide: boolean) {
-  return useMemo(() => {
-    const r = rng(4242);
-    const cells: React.ReactNode[] = [];
-    let tot = 0, w = 0, l = 0;
-    for (let d = 1; d <= 30; d++) {
-      const today = d === 28;
-      let v = today ? a.real : (r() - 0.42) * 900;
-      if (d > 28) {
-        cells.push(<div key={d} className="flex h-[62px] flex-col rounded-md p-1.5 text-[11px] text-mut"><span>{d}</span></div>);
-        continue;
-      }
-      if (!a.positions.length && a.real === 0 && !today && acct !== "k1") v = 0;
-      if (!v && !today) {
-        cells.push(<div key={d} className="flex h-[62px] flex-col justify-between rounded-md bg-panel2 p-1.5 text-[11px] text-mut"><span>{d}</span><b className="text-xs text-mut">—</b></div>);
-        continue;
-      }
-      tot += v;
-      v >= 0 ? w++ : l++;
+function Calendar({ byDate, hide }: { byDate: Map<string, PnlDay>; hide: boolean }) {
+  const now = new Date();
+  const first = new Date(now.getFullYear(), now.getMonth(), 1);
+  const dim = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const cells: React.ReactNode[] = [];
+  for (let i = 0; i < first.getDay(); i++) cells.push(<div key={"b" + i} />);
+  let tot = 0;
+  for (let d = 1; d <= dim; d++) {
+    const key = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(d)}`;
+    const today = d === now.getDate();
+    const row = byDate.get(key);
+    if (d > now.getDate()) {
+      cells.push(<div key={d} className="flex h-[62px] flex-col rounded-md p-1.5 text-[11px] text-mut"><span>{d}</span></div>);
+    } else if (!row || (!row.net && !row.trades)) {
+      cells.push(<div key={d} className={cn("flex h-[62px] flex-col justify-between rounded-md bg-panel2 p-1.5 text-[11px] text-mut", today && "outline outline-1 outline-acc")}><span>{d}</span><b className="text-xs text-mut">—</b></div>);
+    } else {
+      tot += row.net;
       cells.push(
-        <div key={d} className={cn("flex h-[62px] flex-col justify-between rounded-md p-1.5 text-[11px] text-fg", v >= 0 ? "bg-up-bg" : "bg-dn-bg", today && "outline outline-1 outline-acc")}>
+        <div key={d} title={`Realized ${sg(row.realized_pnl)} · Funding ${sg(row.funding_fee)} · Phí ${sg(row.commission)}`} className={cn("flex h-[62px] flex-col justify-between rounded-md p-1.5 text-[11px] text-fg", row.net >= 0 ? "bg-up-bg" : "bg-dn-bg", today && "outline outline-1 outline-acc")}>
           <span className="text-mut">{d}{today ? " · hôm nay" : ""}</span>
-          <b className={cn("num text-xs", v >= 0 ? "text-up" : "text-dn")}>{mask(hide, sg(v, 0))}</b>
+          <b className={cn("num text-xs", row.net >= 0 ? "text-up" : "text-dn")}>{mask(hide, sg(row.net, 0))}</b>
         </div>,
       );
     }
-    return { cells, tot, w, l };
-  }, [a.real, a.positions.length, acct, hide]);
+  }
+  return (
+    <div className="rounded-[10px] border border-line bg-panel" data-od-id="pnl-calendar">
+      <div className="flex items-center justify-between px-4 pb-1.5 pt-3.5">
+        <h3 className="m-0 text-sm font-bold">PnL Calendar · {pad(now.getMonth() + 1)}/{now.getFullYear()}</h3>
+        <span className={cn("num font-bold", clr(tot))}>{mask(hide, sg(tot, 0))} USDT</span>
+      </div>
+      <div className="grid grid-cols-7 gap-1.5 px-4 pb-4 pt-2">
+        {["CN", "T2", "T3", "T4", "T5", "T6", "T7"].map((x) => <div key={x} className="text-center text-[11px] text-mut">{x}</div>)}
+        {cells}
+      </div>
+    </div>
+  );
 }
 
 export function DashboardPage() {
-  const a = useAcc();
-  const { prices, lev, hide, range, setRange, keys, acct } = useStore();
-  const m = acctMetrics(a, prices, lev);
-  const d = useMemo(() => series(range), [range]);
-  const cal = useCalendar(a, acct, hide);
-  const dayEnd = d[d.length - 1];
-  const rows = [["USDT", 0.88], ["USDC", 0.07], ["BNB", 0.05]].map(([n, k]) => {
-    const t = a.wallet ? a.wallet * (k as number) : 0;
-    return { n: n as string, t, lock: n === "USDT" ? m.used + m.ordM : 0, av: n === "USDT" ? m.av : t };
-  });
-  const label = keys.find((k) => k.id === acct)?.label ?? "—";
+  const balance = useStore((s) => s.balance);
+  const positions = useStore((s) => s.positions);
+  const marks = useStore((s) => s.marks);
+  const hide = useStore((s) => s.hide);
+  const range = useStore((s) => s.range);
+  const setRange = useStore((s) => s.setRange);
+  const fail = useStore((s) => s.fail);
+  const acct = useActiveAccount();
+  const acctId = acct?.id;
+  const [pnl, setPnl] = useState<{ id: string; data: PnlHistory } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const m = acctMetrics(balance, positions, marks);
+
+  useEffect(() => {
+    if (!acctId) return;
+    let alive = true;
+    setLoading(true);
+    futuresApi
+      .pnlHistory(acctId, MAX_DAYS)
+      .then((data) => alive && setPnl({ id: acctId, data }))
+      .catch((e) => alive && fail("Không tải được PnL history", e))
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [acctId, fail]);
+
+  const data = pnl && pnl.id === acctId ? pnl.data : null;
+  const byDate = useMemo(() => new Map((data?.days ?? []).map((d) => [d.date, d])), [data]);
+  const series = useMemo(() => {
+    const days = (data?.days ?? []).slice(-range);
+    let c = 0;
+    return days.map((d) => (c += d.net));
+  }, [data, range]);
+  const today = byDate.get(dayKey(new Date()));
+  const rangeDays = (data?.days ?? []).slice(-range);
+  const win = rangeDays.filter((d) => d.net > 0).length;
+  const lose = rangeDays.filter((d) => d.net < 0).length;
+  const dayEnd = series[series.length - 1] ?? 0;
+  const rows = balance?.assets ?? [];
   const kpi = "rounded-[10px] border border-line bg-panel p-4";
 
   return (
     <div className="mx-auto max-w-[1500px] px-6 pb-10 pt-5" data-od-id="dashboard">
       <div className="mb-[18px]">
         <h1 className="m-0 text-[22px] font-bold tracking-tight">Dashboard &amp; PnL Analytics</h1>
-        <p className="mt-1 text-mut">Tổng quan tài khoản Futures USDⓈ-M · {label}</p>
+        <p className="mt-1 text-mut">Tổng quan tài khoản Futures USDⓈ-M · {acct?.label ?? "Chưa chọn tài khoản"}</p>
       </div>
       <div className="mb-3 grid grid-cols-4 gap-3 max-[1180px]:grid-cols-2 max-md:grid-cols-1">
-        <div className={kpi} data-od-id="kpi-wallet"><small className="text-mut">Total Wallet Balance</small><b className="num mt-1.5 block text-2xl">{mask(hide, fmt(m.wallet))} <span className="text-[13px] text-mut">USDT</span></b><div className="mt-1 text-xs text-mut">≈ ${mask(hide, fmt(m.wallet))}</div></div>
+        <div className={kpi} data-od-id="kpi-wallet"><small className="text-mut">Total Wallet Balance</small><b className="num mt-1.5 block text-2xl">{mask(hide, fmt(m.wallet))} <span className="text-[13px] text-mut">USDT</span></b><div className="mt-1 text-xs text-mut">Khả dụng {mask(hide, fmt(m.av))}</div></div>
         <div className={kpi} data-od-id="kpi-margin"><small className="text-mut">Total Margin Balance</small><b className="num mt-1.5 block text-2xl">{mask(hide, fmt(m.mb))}</b><div className="mt-1 text-xs text-mut">Margin Ratio <b className={ratioCls(m.ratio)}>{m.ratio.toFixed(2)}%</b></div></div>
-        <div className={kpi} data-od-id="kpi-upnl"><small className="text-mut">Unrealized PnL</small><b className={cn("num mt-1.5 block text-2xl", clr(m.up))}>{mask(hide, sg(m.up))}</b><div className="mt-1 text-xs text-mut">{a.positions.length} vị thế đang mở</div></div>
-        <div className={kpi} data-od-id="kpi-realized"><small className="text-mut">Realized PnL hôm nay</small><b className={cn("num mt-1.5 block text-2xl", clr(a.real))}>{mask(hide, sg(a.real))}</b><div className="mt-1 text-xs text-mut">Win Rate <b className="text-fg">{a.positions.length || a.real ? "68.4" : "0.0"}%</b> · 30 ngày</div></div>
+        <div className={kpi} data-od-id="kpi-upnl"><small className="text-mut">Unrealized PnL</small><b className={cn("num mt-1.5 block text-2xl", clr(m.up))}>{mask(hide, sg(m.up))}</b><div className="mt-1 text-xs text-mut">{positions.length} vị thế đang mở</div></div>
+        <div className={kpi} data-od-id="kpi-realized"><small className="text-mut">Realized PnL hôm nay</small><b className={cn("num mt-1.5 block text-2xl", clr(today?.realized_pnl ?? 0))}>{mask(hide, sg(today?.realized_pnl ?? 0))}</b><div className="mt-1 text-xs text-mut">Ngày lãi / lỗ <b className="text-fg">{win} / {lose}</b> · {range} ngày</div></div>
       </div>
       <div className="mb-3 grid grid-cols-[1.35fr_1fr] gap-3 max-[1180px]:grid-cols-1">
         <div className="rounded-[10px] border border-line bg-panel" data-od-id="pnl-chart">
           <div className="flex items-center justify-between px-4 pb-1.5 pt-3.5">
-            <h3 className="m-0 text-sm font-bold">PnL tích lũy <span className={cn("num ml-2", clr(dayEnd))}>{mask(hide, sg(dayEnd))} USDT</span></h3>
+            <h3 className="m-0 text-sm font-bold">PnL tích lũy (ròng) <span className={cn("num ml-2", clr(dayEnd))}>{mask(hide, sg(dayEnd))} USDT</span></h3>
             <Seg value={String(range) as "30"} onChange={(v) => setRange(+v as 7 | 30 | 90)} options={["7", "30", "90"].map((r) => ({ value: r as "30", label: r + "D" }))} />
           </div>
-          <div className="px-3 pb-3"><LineChart d={d} /></div>
-        </div>
-        <div className="rounded-[10px] border border-line bg-panel" data-od-id="pnl-calendar">
-          <div className="flex items-center justify-between px-4 pb-1.5 pt-3.5">
-            <h3 className="m-0 text-sm font-bold">PnL Calendar · 11/2026</h3>
-            <span className={cn("num font-bold", clr(cal.tot))}>{mask(hide, sg(cal.tot, 0))} USDT</span>
+          <div className="px-3 pb-3">
+            {loading && !data ? <div className="grid h-[230px] place-items-center text-mut">Đang tải…</div> : <LineChart d={series} />}
           </div>
-          <div className="grid grid-cols-7 gap-1.5 px-4 pb-4 pt-2">
-            {["CN", "T2", "T3", "T4", "T5", "T6", "T7"].map((x) => <div key={x} className="text-center text-[11px] text-mut">{x}</div>)}
-            {cal.cells}
-          </div>
+          {data && (
+            <div className="flex flex-wrap gap-x-4 gap-y-1 px-4 pb-3 text-[11.5px] text-mut">
+              <span>Realized <b className={clr(data.totals.realized_pnl)}>{mask(hide, sg(data.totals.realized_pnl))}</b></span>
+              <span>Funding <b className={clr(data.totals.funding_fee)}>{mask(hide, sg(data.totals.funding_fee))}</b></span>
+              <span>Phí <b className={clr(data.totals.commission)}>{mask(hide, sg(data.totals.commission))}</b></span>
+              <span>(tổng 90 ngày)</span>
+            </div>
+          )}
         </div>
+        <Calendar byDate={byDate} hide={hide} />
       </div>
       <div className="rounded-[10px] border border-line bg-panel" data-od-id="wallet-table">
         <div className="px-4 pb-1.5 pt-3.5"><h3 className="m-0 text-sm font-bold">Futures Wallet — Tài sản ký quỹ</h3></div>
         <div className="tw">
           <table>
-            <thead><tr><th>Asset</th><th className="r">Tổng số dư</th><th className="r">Khả dụng</th><th className="r">Đang khóa trong vị thế</th><th className="r">Tỷ trọng</th></tr></thead>
+            <thead><tr><th>Asset</th><th className="r">Tổng số dư</th><th className="r">Khả dụng</th><th className="r">Đang khóa</th><th className="r">Unrealized PnL</th></tr></thead>
             <tbody>
-              {rows.map((r) => (
-                <tr key={r.n}>
-                  <td><b>{r.n}</b></td>
-                  <td className="r num">{mask(hide, fmt(r.t))}</td>
-                  <td className="r num">{mask(hide, fmt(Math.max(0, r.av)))}</td>
-                  <td className="r num">{mask(hide, fmt(r.lock))}</td>
-                  <td className="r num">{a.wallet ? fmt((r.t / a.wallet) * 100, 1) : "0.0"}%</td>
-                </tr>
-              ))}
+              {rows.length ? (
+                rows.map((r) => (
+                  <tr key={r.asset}>
+                    <td><b>{r.asset}</b></td>
+                    <td className="r num">{mask(hide, fmt(r.wallet_balance, 4))}</td>
+                    <td className="r num">{mask(hide, fmt(Math.max(0, r.available_balance), 4))}</td>
+                    <td className="r num">{mask(hide, fmt(Math.max(0, r.wallet_balance - r.available_balance), 4))}</td>
+                    <td className={cn("r num", clr(r.unrealized_pnl))}>{mask(hide, sg(r.unrealized_pnl, 4))}</td>
+                  </tr>
+                ))
+              ) : (
+                <tr><td colSpan={5} className="text-center text-mut">{acct ? "Chưa có tài sản" : "Chọn tài khoản để xem số dư"}</td></tr>
+              )}
             </tbody>
           </table>
         </div>

@@ -126,7 +126,10 @@ def url(acct, path):
         ("GET", "/positions"),
         ("GET", "/open-orders"),
         ("GET", "/position-mode"),
-        ("POST", "/leverage"),
+        ("GET", "/symbol-config"),
+        ("GET", "/history/orders"),
+        ("GET", "/history/trades"),
+        ("GET", "/history/funding"),
         ("POST", "/margin-type"),
         ("POST", "/position-mode"),
         ("POST", "/position-margin"),
@@ -231,13 +234,19 @@ async def test_balance(client, auth_headers, acct, binance):
                 "totalUnrealizedProfit": "10",
                 "totalMaintMargin": "50.525",
                 "totalInitialMargin": "110",
-                "assets": [{"asset": "USDT"}],
+                "assets": [
+                    {"asset": "USDT", "walletBalance": "1000.5", "availableBalance": "900.25", "unrealizedProfit": "10", "marginBalance": "1010.5"},
+                    {"asset": "BNB", "walletBalance": "0", "availableBalance": "0", "unrealizedProfit": "0", "marginBalance": "0"},
+                ],
             },
         )
     )
     resp = await client.get(url(acct, "/balance"), headers=auth_headers)
     assert resp.status_code == 200
     body = resp.json()
+    assert body["assets"] == [
+        {"asset": "USDT", "wallet_balance": 1000.5, "available_balance": 900.25, "unrealized_pnl": 10.0, "margin_balance": 1010.5}
+    ]
     assert body["wallet_balance"] == 1000.5 and body["margin_balance"] == 1010.5
     assert body["available_balance"] == 900.25 and body["unrealized_pnl"] == 10
     assert body["margin_ratio"] == 5.0 and body["can_trade"] is True

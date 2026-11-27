@@ -1,32 +1,50 @@
-import type { Account, Position, Sym, SymInfo } from "./types";
+import type { Balance, Mark, Order, Position } from "./types";
 
-export type Prices = Record<Sym, SymInfo>;
+export type Marks = Record<string, Mark>;
 
-export const markOf = (p: Prices, s: Sym) => p[s].last * (1 + (s === "BTCUSDT" ? 0.00004 : -0.00003));
-export const indexOf = (p: Prices, s: Sym) => p[s].last * 0.99985;
 export const dir = (p: Position) => (p.side === "long" ? 1 : -1);
-export const pnl = (p: Position, pr: Prices) => (markOf(pr, p.sym) - p.entry) * p.size * dir(p);
-export const roi = (p: Position, pr: Prices) => (pnl(p, pr) / p.margin) * 100;
-export const liqP = (p: Position) =>
-  p.side === "long" ? p.entry * (1 - 1 / p.lev + 0.004) : p.entry * (1 + 1 / p.lev - 0.004);
-export const maint = (p: Position, pr: Prices) => p.size * markOf(pr, p.sym) * 0.004;
+export const markOf = (marks: Marks, p: { sym: string; mark?: number }) => marks[p.sym]?.mark ?? p.mark ?? 0;
+export const initMargin = (p: Position) => (p.lev > 0 ? (p.size * p.entry) / p.lev : 0);
+export const pnl = (p: Position, mark: number) => (mark - p.entry) * p.size * dir(p);
+export const roi = (p: Position, mark: number) => {
+  const m = initMargin(p);
+  return m > 0 ? (pnl(p, mark) / m) * 100 : 0;
+};
 export const ratioCls = (r: number) => (r < 40 ? "text-up" : r < 70 ? "text-acc-text" : "text-dn");
 
-export function acctMetrics(a: Account, pr: Prices, lev: Record<Sym, number>) {
-  const up = a.positions.reduce((s, p) => s + pnl(p, pr), 0);
-  const used = a.positions.reduce((s, p) => s + p.margin, 0);
-  const ordM = a.orders.filter((o) => !o.reduce).reduce((s, o) => s + (o.price * (o.amt - o.filled)) / lev[o.sym], 0);
-  const mb = a.wallet + up;
-  const av = Math.max(0, mb - used - ordM);
-  const mm = a.positions.reduce((s, p) => s + maint(p, pr), 0);
-  return { up, used, ordM, mb, av, ratio: mb > 0 ? (mm / mb) * 100 : 0, wallet: a.wallet };
+export interface Metrics {
+  wallet: number;
+  up: number;
+  mb: number;
+  av: number;
+  ratio: number;
 }
 
-export function fundCount() {
-  const d = new Date();
-  const n = Math.floor(d.getUTCHours() / 8) * 8 + 8;
-  const t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), n) - d.getTime();
-  const s = Math.floor(t / 1000);
+/** Account metrics: server balance + live unrealized-PnL drift from mark-price ticks. */
+export function acctMetrics(b: Balance | null, positions: Position[], marks: Marks): Metrics {
+  if (!b) return { wallet: 0, up: 0, mb: 0, av: 0, ratio: 0 };
+  const base = positions.reduce((t, p) => t + p.upnl, 0);
+  const live = positions.reduce((t, p) => t + pnl(p, markOf(marks, p)), 0);
+  const drift = positions.length ? live - base : 0;
+  const mb = b.margin_balance + drift;
+  return {
+    wallet: b.wallet_balance,
+    up: b.unrealized_pnl + drift,
+    mb,
+    av: Math.max(0, b.available_balance + drift),
+    ratio: mb > 0 ? (b.maint_margin / mb) * 100 : 0,
+  };
+}
+
+export function fundCount(nextMs?: number) {
+  const t = nextMs
+    ? nextMs - Date.now()
+    : (() => {
+        const d = new Date();
+        const n = Math.floor(d.getUTCHours() / 8) * 8 + 8;
+        return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), n) - d.getTime();
+      })();
+  const s = Math.max(0, Math.floor(t / 1000));
   return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map((x) => String(x).padStart(2, "0")).join(":");
 }
 
@@ -36,14 +54,28 @@ export interface CondRow {
   type: string;
   trig: string;
   val: number;
+  orderId: number;
 }
 
-export function condRows(a: Account, pr: Prices): CondRow[] {
+export function condRows(positions: Position[], dpOf: (sym: string) => number): CondRow[] {
   const r: CondRow[] = [];
-  const f = (v: number, s: Sym) => v.toLocaleString("en-US", { minimumFractionDigits: pr[s].dp, maximumFractionDigits: pr[s].dp });
-  a.positions.forEach((p) => {
-    if (p.tp) r.push({ p, kind: "tp", type: "Take Profit Market", trig: `Mark ${p.side === "long" ? "≥" : "≤"} ${f(p.tp, p.sym)}`, val: p.tp });
-    if (p.sl) r.push({ p, kind: "sl", type: "Stop Market", trig: `Mark ${p.side === "long" ? "≤" : "≥"} ${f(p.sl, p.sym)}`, val: p.sl });
+  const f = (v: number, sym: string) => v.toLocaleString("en-US", { minimumFractionDigits: dpOf(sym), maximumFractionDigits: dpOf(sym) });
+  const wt = (w: string) => (w === "MARK_PRICE" ? "Mark" : "Last");
+  positions.forEach((p) => {
+    if (p.tp)
+      r.push({ p, kind: "tp", type: "Take Profit Market", trig: `${wt(p.tp.workingType)} ${p.side === "long" ? "≥" : "≤"} ${f(p.tp.price, p.sym)}`, val: p.tp.price, orderId: p.tp.orderId });
+    if (p.sl)
+      r.push({ p, kind: "sl", type: "Stop Market", trig: `${wt(p.sl.workingType)} ${p.side === "long" ? "≤" : "≥"} ${f(p.sl.price, p.sym)}`, val: p.sl.price, orderId: p.sl.orderId });
   });
   return r;
+}
+
+/** Trigger text for a conditional open order (stop / take-profit / trailing). */
+export function orderTrig(o: Order, dp: number): string {
+  const f = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp });
+  const wt = o.workingType === "MARK_PRICE" ? "Mark" : "Last";
+  if (o.type === "TRAILING_STOP_MARKET") return `Trail ${o.callback}%${o.activation ? ` @ ${f(o.activation)}` : ""}`;
+  if (!o.stop) return "—";
+  const up = o.type.startsWith("STOP") ? o.side === "buy" : o.side === "sell";
+  return `${wt} ${up ? "≥" : "≤"} ${f(o.stop)}`;
 }

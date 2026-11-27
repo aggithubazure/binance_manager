@@ -168,6 +168,17 @@ class FuturesService:
             initial_margin=_f(info.get("totalInitialMargin")),
             margin_ratio=round(float(ratio), 4),
             can_trade=bool(info.get("canTrade")),
+            assets=[
+                s.AssetBalanceOut(
+                    asset=str(a.get("asset", "")),
+                    wallet_balance=_f(a.get("walletBalance")),
+                    available_balance=_f(a.get("availableBalance")),
+                    unrealized_pnl=_f(a.get("unrealizedProfit")),
+                    margin_balance=_f(a.get("marginBalance")),
+                )
+                for a in info.get("assets", [])
+                if _f(a.get("walletBalance")) != 0 or _f(a.get("unrealizedProfit")) != 0
+            ],
         )
 
     async def positions(
@@ -231,6 +242,18 @@ class FuturesService:
 
     async def open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
         return await self.client.get_open_orders(symbol)
+
+    async def symbol_config(self, symbol: str) -> dict[str, Any]:
+        """Leverage / margin type of a symbol (positionRisk lists it even without a position)."""
+        risk = await self.client.get_position_risk(symbol)
+        row = next((r for r in risk if r.get("symbol") == symbol), None)
+        if row is None:
+            return {"symbol": symbol, "leverage": None, "margin_type": None}
+        return {
+            "symbol": symbol,
+            "leverage": int(_f(row.get("leverage")) or 0) or None,
+            "margin_type": str(row.get("marginType", "")).upper() or None,
+        }
 
     async def position_mode(self) -> dict[str, bool]:
         data = await self.client.signed_get("/fapi/v1/positionSide/dual")
@@ -299,6 +322,24 @@ class FuturesService:
                 losing_days=losing,
             ),
         )
+
+    async def history_orders(self, symbol: str, limit: int) -> list[dict[str, Any]]:
+        rows = await self.client.signed_get("/fapi/v1/allOrders", {"symbol": symbol, "limit": limit})
+        return sorted(rows, key=lambda r: int(r.get("time", 0)), reverse=True)
+
+    async def history_trades(self, symbol: str, days: int, limit: int) -> list[dict[str, Any]]:
+        # userTrades only accepts a window of at most 7 days
+        start_ms = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp() * 1000)
+        rows = await self.client.signed_get(
+            "/fapi/v1/userTrades", {"symbol": symbol, "startTime": start_ms, "limit": limit}
+        )
+        return sorted(rows, key=lambda r: int(r.get("time", 0)), reverse=True)
+
+    async def history_funding(self, days: int, symbol: str | None) -> list[dict[str, Any]]:
+        end_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        start_ms = end_ms - days * 86_400_000
+        rows = await self._income("FUNDING_FEE", start_ms, end_ms, symbol)
+        return sorted(rows, key=lambda r: int(r.get("time", 0)), reverse=True)
 
     async def _income(self, income_type: str, start_ms: int, end_ms: int, symbol: str | None) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []

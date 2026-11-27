@@ -1,6 +1,7 @@
 "use client";
 
-import { TriangleAlert } from "lucide-react";
+import { useState } from "react";
+import { Loader2, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogClose, DialogContent, DialogFooter } from "@/components/ui/dialog";
 import { Note } from "@/components/ui/field";
@@ -11,11 +12,12 @@ interface Props {
   title: string;
   label: string;
   danger?: boolean;
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<unknown>;
   children: React.ReactNode;
 }
 
 export function ConfirmDialog({ open, onOpenChange, title, label, danger = true, onConfirm, children }: Props) {
+  const [busy, setBusy] = useState(false);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent title={title}>
@@ -30,11 +32,18 @@ export function ConfirmDialog({ open, onOpenChange, title, label, danger = true,
           </DialogClose>
           <Button
             variant={danger ? "destructive" : "primary"}
-            onClick={() => {
-              onConfirm();
-              onOpenChange(false);
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onConfirm();
+              } finally {
+                setBusy(false);
+                onOpenChange(false);
+              }
             }}
           >
+            {busy && <Loader2 size={14} className="animate-spin" />}
             {label}
           </Button>
         </DialogFooter>

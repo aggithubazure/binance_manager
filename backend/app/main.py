@@ -15,7 +15,7 @@ from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
 from app.deps import build_binance_client
 from app.models import User
-from app.routers import accounts, auth, exchange_info, futures, ws
+from app.routers import accounts, auth, exchange_info, futures, market, ws
 from app.security import SecretBox, hash_password
 from app.ws.hub import Hub
 
@@ -122,5 +122,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(accounts.router)
     app.include_router(exchange_info.router)
     app.include_router(futures.router)
+    app.include_router(market.router)
     app.include_router(ws.router)
     return app

@@ -2,9 +2,9 @@
 
 Binance USDⓈ-M Futures management app.
 
-- `frontend/` — Next.js UI (currently mock data; wired to the API in phase 4)
+- `frontend/` — Next.js UI wired to the backend REST API + WebSocket hub (no mock data)
 - `backend/` — FastAPI + SQLAlchemy (async) + Alembic + PostgreSQL
-- `docker-compose.yml` — backend + PostgreSQL
+- `docker-compose.yml` — frontend + backend + PostgreSQL
 
 ## Status
 
@@ -12,7 +12,9 @@ Phase 1 (done): admin auth (JWT access/refresh), Fernet-encrypted Binance creden
 
 Phase 2 (done): Binance Futures REST client, exchangeInfo cache + precision rules, balance / PnL history / orders / positions / TP-SL / close endpoints.
 
-Phase 3 (done): WebSocket hub `/ws/futures/{account_id}` (mark price + funding, user data stream fan-out, snapshots, auto-reconnect). Next: phase 4 (frontend wiring).
+Phase 3 (done): WebSocket hub `/ws/futures/{account_id}` (mark price + funding, user data stream fan-out, snapshots, auto-reconnect).
+
+Phase 4 (done): frontend wired to REST + WS (see [Frontend (phase 4)](#frontend-phase-4)).
 
 ## Run with Docker
 
@@ -22,7 +24,9 @@ cp backend/.env.example backend/.env
 docker compose up --build
 ```
 
-API on http://localhost:8000 (docs at `/docs`). Migrations run automatically on start; the admin user is seeded from `ADMIN_USERNAME`/`ADMIN_PASSWORD` if absent.
+UI on http://localhost:3000 (log in with `ADMIN_USERNAME`/`ADMIN_PASSWORD`), API on http://localhost:8000 (docs at `/docs`). Migrations run automatically on start; the admin user is seeded from `ADMIN_USERNAME`/`ADMIN_PASSWORD` if absent. `CORS_ORIGINS` in `backend/.env` must contain the frontend origin (default `http://localhost:3000`).
+
+`NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL` are inlined into the browser bundle at build time. They must be reachable from the user's browser (not Docker-internal hostnames); set them in the shell or a root `.env` before `docker compose build` if the backend is not on `http://localhost:8000`.
 
 Generate keys:
 
@@ -125,3 +129,37 @@ Tokens in URLs may end up in proxy/access logs; prefer the subprotocol form behi
 | `symbols` / `auth_ok` | acks for `set_symbols` / `auth` (`auth_ok.expires_at` = new token expiry, epoch s) |
 
 **How it works** (`app/ws/`): one market connection `!markPrice@arr@1s` per environment (mainnet `wss://fstream.binance.com`, testnet `wss://stream.binancefuture.com`) shared by all clients, opened by the first client and closed with the last; one user data stream per account (`POST /fapi/v1/listenKey`, `PUT` keepalive every `LISTEN_KEY_KEEPALIVE_SECONDS`=30 min, a `listenKeyExpired` event or `-1125` creates a new key, `DELETE` when the last client leaves). Both reconnect with exponential backoff + jitter (`WS_BACKOFF_BASE`..`WS_BACKOFF_MAX`, equal jitter) and the user stream resyncs every client with a fresh snapshot after each reconnect. Each client has a bounded event queue (`WS_CLIENT_QUEUE_SIZE`); marks are conflated, so one slow browser never blocks the others. Changing/deactivating/deleting an account drops its live sockets; app shutdown closes all sockets and deletes listenKeys.
+
+## Frontend (phase 4)
+
+Next.js 15 app in `frontend/`; all mock data was removed. Config: `frontend/.env.example` (`NEXT_PUBLIC_API_URL`, optional `NEXT_PUBLIC_WS_URL`).
+
+```bash
+cd frontend
+cp .env.example .env.local
+npm install
+npm run dev        # http://localhost:3000  (needs the backend on NEXT_PUBLIC_API_URL)
+npm run lint       # tsc --noEmit
+npm run build
+```
+
+- `src/lib/api.ts` — typed REST client: bearer token, single-flight refresh on 401 then retry, `ApiError{status, code, detail}`; backend `detail` (Vietnamese) + `code` are shown in toasts. Tokens live in `localStorage` (access + refresh); logout revokes the refresh token.
+- `src/lib/ws.ts` — hub client: subprotocol auth, ping/pong, `set_symbols`, token renewal (`auth`), exponential-backoff reconnect on abnormal close/1013/1001, fatal handling of 4401 (logout), 4403/4404 (reload accounts), 4502 (no retry).
+- `src/store/useStore.ts` — zustand store: accounts (UUID ids), exchange-info rules, balance/positions/orders from REST + WS snapshot, `order_update` upsert, `account_update` merge, realtime mark price/funding, all trading actions with per-action busy flags.
+- App is guarded by a login screen; the topbar shows the WS connection state.
+
+Extra backend endpoints added for the UI (all JWT-protected):
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/api/futures/{id}/history/orders?symbol&limit` | `allOrders`, newest first |
+| GET | `/api/futures/{id}/history/trades?symbol&days(1-7)&limit` | `userTrades` (Binance allows 7 days max, per symbol) |
+| GET | `/api/futures/{id}/history/funding?days(1-90)&symbol` | `FUNDING_FEE` income |
+| GET | `/api/futures/{id}/symbol-config?symbol` | leverage + margin type of a symbol |
+| GET | `/api/market/ticker?symbol&testnet` | 24h ticker (public data via the backend) |
+| GET | `/api/market/klines?symbol&interval&limit&testnet` | `[{t,o,h,l,c,v}]` for the chart |
+
+`GET /api/futures/{id}/balance` now also returns `assets[]` for the Dashboard wallet table.
+
+Known limits: Binance has no cross-symbol "cancel all" (the UI cancels per symbol); order amend only supports LIMIT orders; per-position margin ratio is not shown (not computable client-side); not verified against live Binance/PostgreSQL/Docker in this repo's CI.
+
