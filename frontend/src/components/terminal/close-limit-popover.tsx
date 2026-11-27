@@ -47,7 +47,7 @@ export function CloseLimitPopover({ position: p }: { position: Position }) {
             </button>
           ))}
         </div>
-        <div className="flex justify-between text-[11.5px] text-mut"><span>Số lượng</span><b className="num text-fg">{q.toFixed(4)} {base}</b></div>
+        <div className="flex justify-between text-[11.5px] text-mut"><span>Số lượng</span><b className="num text-fg">{q.toFixed(4)} {base} ≈ {fmt(q * num(price))} USDT</b></div>
         <div className="flex justify-between text-[11.5px] text-mut"><span>PnL dự kiến</span><b className={`num ${clr(e)}`}>{sg(e)} USDT</b></div>
         <div className="flex justify-end gap-2">
           <Button size="sm" onClick={() => setOpen(false)}>Hủy</Button>

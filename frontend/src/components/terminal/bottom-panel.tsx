@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { Inbox, Plus, ShieldCheck } from "lucide-react";
 import { useStore } from "@/store/useStore";
-import { condRows, dir, initMargin, markOf, orderTrig, pnl, roi } from "@/lib/calc";
+import { condRows, dir, initMargin, markOf, orderRefPrice, orderTrig, pnl, roi } from "@/lib/calc";
+import type { Order } from "@/lib/types";
 import { clr, cn, fmt, sg, tsFmt } from "@/lib/utils";
 import { ORDER_LABEL } from "@/lib/normalize";
 import { SymCell } from "./sym-cell";
@@ -45,7 +46,7 @@ function PositionsTable({ onTpSl, onMargin }: { onTpSl: (id: string) => void; on
       <thead>
         <tr>
           <th>Symbol</th>
-          <th className="r">Size</th>
+          <th className="r">Size (USDT / coin)</th>
           <th className="r">Entry</th>
           <th className="r">Mark</th>
           <th className="r">Liq. Price</th>
@@ -112,8 +113,10 @@ function OrdersTable({ onModify }: { onModify: (id: number) => void }) {
   const loaded = useStore((s) => s.loaded);
   const busy = useStore((s) => s.busy);
   const cancelOrder = useStore((s) => s.cancelOrder);
+  const marks = useStore((s) => s.marks);
   const dp = useDp();
   const base = useBase();
+  const ref = (o: Order) => orderRefPrice(o, marks[o.sym]?.mark ?? 0);
   if (!orders.length)
     return (
       <Empty
@@ -138,7 +141,18 @@ function OrdersTable({ onModify }: { onModify: (id: number) => void }) {
             <td>{ORDER_LABEL[o.type] ?? o.type}</td>
             <td><Badge tone={o.side === "buy" ? "up" : "dn"}>{o.side === "buy" ? "Buy" : "Sell"}</Badge></td>
             <td className="r num">{o.price ? fmt(o.price, dp(o.sym)) : "Market"}</td>
-            <td className="r num">{o.closePosition ? "Close Position" : `${o.filled} / ${o.amt} ${base(o.sym)}`}</td>
+            <td className="r num">
+              {o.closePosition ? (
+                "Close Position"
+              ) : (
+                <>
+                  {o.filled} / {o.amt} {base(o.sym)}
+                  <span className="sub" title={ref(o).src === "limit" ? "Quy đổi theo giá lệnh" : ref(o).src === "trigger" ? "Quy đổi theo giá trigger" : "Quy đổi theo Mark price"}>
+                    ≈ {o.filled > 0 ? `${fmt(o.filled * ref(o).price)} / ` : ""}{fmt(o.amt * ref(o).price)} USDT{ref(o).src === "limit" ? "" : ref(o).src === "trigger" ? " (trigger)" : " (mark)"}
+                  </span>
+                </>
+              )}
+            </td>
             <td className="num text-mut">{orderTrig(o, dp(o.sym))}</td>
             <td>{(o.reduce || o.closePosition) && <Badge tone="warn">{o.closePosition ? "Close" : "Reduce-Only"}</Badge>}</td>
             <td>
@@ -158,6 +172,8 @@ function CondTable({ onTpSl }: { onTpSl: (id: string) => void }) {
   const positions = useStore((s) => s.positions);
   const busy = useStore((s) => s.busy);
   const removeCond = useStore((s) => s.removeCond);
+  const marks = useStore((s) => s.marks);
+  const base = useBase();
   const dp = useDp();
   const rows = condRows(positions, dp);
   if (!rows.length)
@@ -176,7 +192,7 @@ function CondTable({ onTpSl }: { onTpSl: (id: string) => void }) {
               <td><Badge tone={kind === "tp" ? "up" : "dn"}>{kind === "tp" ? "TP" : "SL"}</Badge> {type}</td>
               <td className="num">{trig}</td>
               <td className={cn("r num", clr(est))}>{sg(est)} USDT</td>
-              <td className="text-mut">Close All (Position)</td>
+              <td className="text-mut">Close All (Position)<span className="sub">≈ {fmt(p.size * markOf(marks, p))} USDT · {p.size} {base(p.sym)}</span></td>
               <td>
                 <div className="flex justify-end gap-0.5">
                   <LinkBtn onClick={() => onTpSl(p.id)}>Edit</LinkBtn>

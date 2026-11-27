@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ChevronDown, Loader2, TriangleAlert } from "lucide-react";
 import { useActiveAccount, useStore, type EntryForm } from "@/store/useStore";
 import { acctMetrics } from "@/lib/calc";
+import { getUnit, setUnit } from "@/lib/qty";
 import { clamp, cn, fmt, num, sg } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/switch";
@@ -97,6 +98,7 @@ export function OrderEntry() {
   const [f, setF] = useState<EntryForm>(INIT);
   const set = (p: Partial<EntryForm>) => setF((x) => ({ ...x, ...p }));
   useEffect(() => setF((x) => ({ ...x, price: "", stop: "", activation: "", size: "", pct: 0 })), [sym]);
+  useEffect(() => setF((x) => ({ ...x, unit: getUnit() })), []);
 
   const dp = rule?.price_precision ?? 2;
   const qdp = rule?.quantity_precision ?? 3;
@@ -123,6 +125,7 @@ export function OrderEntry() {
   };
   const switchUnit = () => {
     const u = f.unit === "USDT" ? "COIN" : "USDT";
+    setUnit(u);
     set({ unit: u, size: coin ? (u === "USDT" ? notional.toFixed(2) : coin.toFixed(qdp)) : "" });
   };
   const onSize = (v: string) => {

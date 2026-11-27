@@ -71,7 +71,8 @@ export function HistoryPage() {
         rows: r.map((o) => {
           const px = num(o.avgPrice) || num(o.price) || num(o.stopPrice);
           const st = String(o.status);
-          return [when(o.time), <b key="s">{String(o.symbol)}</b>, TYPE[String(o.type)] ?? String(o.type), side(o.side), px ? fmt(px, rules[String(o.symbol)]?.price_precision ?? 2) : "—", fmt(num(o.executedQty) || num(o.origQty), 3), <Badge key="b" tone={st === "FILLED" ? "up" : "default"}>{STATUS[st] ?? st}</Badge>];
+          const qty = num(o.executedQty) || num(o.origQty);
+          return [when(o.time), <b key="s">{String(o.symbol)}</b>, TYPE[String(o.type)] ?? String(o.type), side(o.side), px ? fmt(px, rules[String(o.symbol)]?.price_precision ?? 2) : "—", <span key="a">{fmt(qty, 3)}<span className="sub">{px ? `≈ ${fmt(qty * px)} USDT` : "—"}</span></span>, <Badge key="b" tone={st === "FILLED" ? "up" : "default"}>{STATUS[st] ?? st}</Badge>];
         }),
       };
     if (hist === "trades")

@@ -70,6 +70,14 @@ export function condRows(positions: Position[], dpOf: (sym: string) => number): 
   return r;
 }
 
+/** Reference price used to value an order in USDT: its limit price, else trigger price, else mark price. */
+export function orderRefPrice(o: Order, mark: number): { price: number; src: "limit" | "trigger" | "mark" } {
+  if (o.price > 0) return { price: o.price, src: "limit" };
+  if (o.stop > 0) return { price: o.stop, src: "trigger" };
+  if (o.activation > 0) return { price: o.activation, src: "trigger" };
+  return { price: mark, src: "mark" };
+}
+
 /** Trigger text for a conditional open order (stop / take-profit / trailing). */
 export function orderTrig(o: Order, dp: number): string {
   const f = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp });
