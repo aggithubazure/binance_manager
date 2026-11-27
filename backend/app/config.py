@@ -1,0 +1,65 @@
+from functools import lru_cache
+
+from cryptography.fernet import Fernet
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    secret_key: str
+    encryption_master_key: str
+    database_url: str
+    admin_username: str
+    admin_password: str
+    cors_origins: str = "http://localhost:3000"
+
+    access_token_expire_minutes: int = 15
+    refresh_token_expire_days: int = 7
+
+    binance_mainnet_url: str = "https://fapi.binance.com"
+    binance_testnet_url: str = "https://testnet.binancefuture.com"
+    binance_recv_window_ms: int = 5000
+    binance_timeout_seconds: float = 10.0
+
+    @field_validator("secret_key")
+    @classmethod
+    def _secret_key_strength(cls, v: str) -> str:
+        if len(v) < 32:
+            raise ValueError("SECRET_KEY must be at least 32 characters")
+        return v
+
+    @field_validator("encryption_master_key")
+    @classmethod
+    def _valid_fernet_key(cls, v: str) -> str:
+        try:
+            Fernet(v.encode())
+        except Exception as exc:
+            raise ValueError(
+                "ENCRYPTION_MASTER_KEY must be a valid Fernet key "
+                "(generate with: python -c \"from cryptography.fernet import Fernet; "
+                "print(Fernet.generate_key().decode())\")"
+            ) from exc
+        return v
+
+    @field_validator("admin_password")
+    @classmethod
+    def _admin_password_strength(cls, v: str) -> str:
+        if len(v) < 8:
+            raise ValueError("ADMIN_PASSWORD must be at least 8 characters")
+        if len(v.encode()) > 72:
+            raise ValueError("ADMIN_PASSWORD must be at most 72 bytes")
+        return v
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+
+    def binance_base_url(self, is_testnet: bool) -> str:
+        return (self.binance_testnet_url if is_testnet else self.binance_mainnet_url).rstrip("/")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()  # type: ignore[call-arg]
