@@ -24,9 +24,29 @@ cp backend/.env.example backend/.env
 docker compose up --build
 ```
 
-UI on http://localhost:3000 (log in with `ADMIN_USERNAME`/`ADMIN_PASSWORD`), API on http://localhost:8000 (docs at `/docs`). Migrations run automatically on start; the admin user is seeded from `ADMIN_USERNAME`/`ADMIN_PASSWORD` if absent. `CORS_ORIGINS` in `backend/.env` must contain the frontend origin (default `http://localhost:3000`).
+UI on http://localhost:3000 (log in with `ADMIN_USERNAME`/`ADMIN_PASSWORD`), API docs on http://localhost:8000/docs (published on 127.0.0.1 only). Migrations run automatically on start; the admin user is seeded from `ADMIN_USERNAME`/`ADMIN_PASSWORD` if absent.
 
-`NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL` are inlined into the browser bundle at build time. They must be reachable from the user's browser (not Docker-internal hostnames); set them in the shell or a root `.env` before `docker compose build` if the backend is not on `http://localhost:8000`.
+**Same-origin by default.** The browser only talks to the frontend (`:3000`): `next.config.mjs` proxies `/api/*` and `/ws/*` (including the WebSocket upgrade) to the backend (`BACKEND_INTERNAL_URL`, `http://backend:8000` in compose). So you expose **one** hostname/port, there is no CORS involved and `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_WS_URL` stay empty. `CORS_ORIGINS` is only needed if you bypass the proxy (see below).
+
+### Public access with Cloudflare Tunnel
+
+Do not point the tunnel at the backend directly and do not leave `NEXT_PUBLIC_API_URL=http://localhost:8000` (that makes the visitor's browser call *its own* localhost). Point one hostname at the frontend:
+
+```yaml
+# ~/.cloudflared/config.yml  (cloudflared on the same machine as the app)
+tunnel: <TUNNEL_ID>
+credentials-file: /path/to/<TUNNEL_ID>.json
+ingress:
+  - hostname: app.example.com
+    service: http://localhost:3000
+  - service: http_status:404
+```
+
+(`cloudflared` inside the compose network: use `service: http://frontend:3000`.) WebSockets work through Cloudflare Tunnel out of the box, and the page becomes `https` so the client automatically uses `wss://app.example.com/ws/...`.
+
+Optional two-hostname setup (UI + API on separate hostnames): build the frontend with `NEXT_PUBLIC_API_URL=https://api.example.com` (WS URL derives from it, or set `NEXT_PUBLIC_WS_URL=wss://api.example.com`), add a second ingress rule `api.example.com -> http://localhost:8000`, and set `CORS_ORIGINS=https://app.example.com` in `backend/.env`. These values are baked at `next build`, so rebuild after changing them.
+
+**Security before going public:** change `ADMIN_PASSWORD` (never keep a demo password), use long random `SECRET_KEY`/`ENCRYPTION_MASTER_KEY`, and put Cloudflare Access (Zero Trust) in front of the hostname before adding mainnet keys. The app has JWT auth but no login rate limiting.
 
 Generate keys:
 
@@ -132,13 +152,13 @@ Tokens in URLs may end up in proxy/access logs; prefer the subprotocol form behi
 
 ## Frontend (phase 4)
 
-Next.js 15 app in `frontend/`; all mock data was removed. Config: `frontend/.env.example` (`NEXT_PUBLIC_API_URL`, optional `NEXT_PUBLIC_WS_URL`).
+Next.js 15 app in `frontend/`; all mock data was removed. Config: `frontend/.env.example` (`NEXT_PUBLIC_API_URL` empty = same-origin via rewrites to `BACKEND_INTERNAL_URL`; optional `NEXT_PUBLIC_WS_URL`).
 
 ```bash
 cd frontend
 cp .env.example .env.local
 npm install
-npm run dev        # http://localhost:3000  (needs the backend on NEXT_PUBLIC_API_URL)
+npm run dev        # http://localhost:3000  (proxies /api and /ws to BACKEND_INTERNAL_URL, default http://127.0.0.1:8000)
 npm run lint       # tsc --noEmit
 npm run build
 ```

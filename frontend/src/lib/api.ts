@@ -11,7 +11,8 @@ import type {
   SymbolConfig,
 } from "./types";
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/+$/, "");
+// Empty (default) = same-origin: requests go to /api/* and /ws/* on the page's own host, proxied to the backend by next.config rewrites.
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/+$/, "");
 
 export function wsBaseUrl(): string {
   const configured = process.env.NEXT_PUBLIC_WS_URL;
