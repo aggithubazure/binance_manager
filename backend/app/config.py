@@ -26,6 +26,14 @@ class Settings(BaseSettings):
     exchange_info_load_on_startup: bool = True
     exchange_info_refresh_seconds: int = 3600
 
+    ws_market_url_mainnet: str = "wss://fstream.binance.com"
+    ws_market_url_testnet: str = "wss://stream.binancefuture.com"
+    ws_client_queue_size: int = 256
+    ws_heartbeat_seconds: float = 20.0
+    listen_key_keepalive_seconds: float = 1800.0
+    ws_backoff_base: float = 1.0
+    ws_backoff_max: float = 60.0
+
     @field_validator("secret_key")
     @classmethod
     def _secret_key_strength(cls, v: str) -> str:
@@ -58,6 +66,9 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+
+    def ws_market_base_url(self, is_testnet: bool) -> str:
+        return (self.ws_market_url_testnet if is_testnet else self.ws_market_url_mainnet).rstrip("/")
 
     def binance_base_url(self, is_testnet: bool) -> str:
         return (self.binance_testnet_url if is_testnet else self.binance_mainnet_url).rstrip("/")

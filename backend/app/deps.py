@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import AsyncIterator
+from typing import Any
 
 import httpx
 from fastapi import Depends, HTTPException, Request, status
@@ -32,8 +33,11 @@ def get_exchange_info(request: Request) -> ExchangeInfoCache:
 
 
 def make_binance_client(request: Request, account: BinanceAccount) -> BinanceFuturesClient:
+    return build_binance_client(request.app.state, account)
+
+
+def build_binance_client(state: Any, account: BinanceAccount) -> BinanceFuturesClient:
     """Build a client for one account; decrypted credentials only live on the returned object."""
-    state = request.app.state
     settings: Settings = state.settings
     return BinanceFuturesClient(
         state.http,

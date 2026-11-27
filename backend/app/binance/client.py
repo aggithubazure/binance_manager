@@ -147,6 +147,12 @@ class BinanceFuturesClient:
         await self._time_sync.sync(self._http, self.base_url, self._timeout)
         return await self._send(method, self._signed_url(path, params), headers)
 
+    async def api_key_request(self, method: str, path: str) -> Any:
+        """API-key-only endpoints (user data stream listenKey): no timestamp, no signature."""
+        if not self._api_key:
+            raise BinanceError("API key is required")
+        return await self._send(method, f"{self.base_url}{path}", {"X-MBX-APIKEY": self._api_key})
+
     async def signed_get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         return await self.signed_request("GET", path, params)
 
@@ -169,6 +175,16 @@ class BinanceFuturesClient:
 
     async def get_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
         return await self.signed_get("/fapi/v1/openOrders", {"symbol": symbol})
+
+    async def create_listen_key(self) -> str:
+        data = await self.api_key_request("POST", "/fapi/v1/listenKey")
+        return str(data["listenKey"])
+
+    async def keepalive_listen_key(self) -> None:
+        await self.api_key_request("PUT", "/fapi/v1/listenKey")
+
+    async def delete_listen_key(self) -> None:
+        await self.api_key_request("DELETE", "/fapi/v1/listenKey")
 
     async def get_mark_price(self, symbol: str) -> str:
         data = await self.public_get("/fapi/v1/premiumIndex", {"symbol": symbol})

@@ -170,10 +170,15 @@ class FuturesService:
             can_trade=bool(info.get("canTrade")),
         )
 
-    async def positions(self, symbol: str | None = None) -> list[s.PositionOut]:
-        risk, open_orders = await asyncio.gather(
-            self.client.get_position_risk(symbol), self.client.get_open_orders(symbol)
-        )
+    async def positions(
+        self, symbol: str | None = None, open_orders: list[dict[str, Any]] | None = None
+    ) -> list[s.PositionOut]:
+        if open_orders is None:
+            risk, open_orders = await asyncio.gather(
+                self.client.get_position_risk(symbol), self.client.get_open_orders(symbol)
+            )
+        else:
+            risk = await self.client.get_position_risk(symbol)
         out: list[s.PositionOut] = []
         for pos in risk:
             amt = _d(pos.get("positionAmt", 0))

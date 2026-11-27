@@ -10,7 +10,9 @@ Binance USDⓈ-M Futures management app.
 
 Phase 1 (done): admin auth (JWT access/refresh), Fernet-encrypted Binance credentials, accounts CRUD + test connection, audit logs.
 
-Phase 2 (done): Binance Futures REST client, exchangeInfo cache + precision rules, balance / PnL history / orders / positions / TP-SL / close endpoints. Next: phase 3 (WebSocket hub), phase 4 (frontend wiring).
+Phase 2 (done): Binance Futures REST client, exchangeInfo cache + precision rules, balance / PnL history / orders / positions / TP-SL / close endpoints.
+
+Phase 3 (done): WebSocket hub `/ws/futures/{account_id}` (mark price + funding, user data stream fan-out, snapshots, auto-reconnect). Next: phase 4 (frontend wiring).
 
 ## Run with Docker
 
@@ -87,3 +89,39 @@ Exchange rules (`/api/exchange-info`, JWT): `GET ?testnet=&trading_only=`, `GET 
 - Local pre-flight validation (precision, min qty/notional, TP/SL on the wrong side of price, no position, unknown symbol) → `422` with `{detail, code}` where `code` is a string such as `NOTIONAL_TOO_LOW`; nothing is sent to Binance.
 - Network failures → `502` / `504` (timeout). `-1021` (clock skew) triggers a time resync and one transparent retry.
 - Requests go through one shared pooled `httpx.AsyncClient` (`BINANCE_MAX_CONNECTIONS`), signed with HMAC-SHA256 (`BINANCE_RECV_WINDOW_MS`).
+
+## WebSocket hub (phase 3)
+
+`ws://<host>/ws/futures/{account_id}` — realtime Mark Price + Funding Rate (shared market stream) and the account's user data stream (balances, positions, orders), fanned out to every connected frontend.
+
+**Auth.** An *access* token (never the refresh token), passed as `?token=<jwt>` **or** as subprotocols: `new WebSocket(url, ["bearer", token])` (the server accepts with subprotocol `bearer`). The socket is always accepted first and then closed with an application code so the browser can read it (a handshake rejection is opaque to JS):
+
+| Close code | Meaning |
+| --- | --- |
+| `4401` | missing / invalid / expired token (also sent when the token expires mid-session — see `auth` op) |
+| `4403` | account is not active (also sent to live sockets when the account is deactivated) |
+| `4404` | account id malformed / not found (also when the account is deleted) |
+| `4502` | Binance rejected the account's API key when opening the user stream (an `error` message precedes it); do not auto-retry |
+| `1013` | client too slow, its bounded queue overflowed — reconnect, you get a fresh snapshot |
+| `1001` | server shutdown / credentials changed — reconnect |
+
+Tokens in URLs may end up in proxy/access logs; prefer the subprotocol form behind a logging proxy.
+
+**Client → server** (JSON text frames): `{"op":"ping"}` → `pong`; `{"op":"set_symbols","symbols":["BTCUSDT"]}` limits `mark_price` to those symbols (`null` = all; default all) → `symbols` ack; `{"op":"resync"}` → fresh `snapshot` (throttled to 1/s); `{"op":"auth","token":"<new access token>"}` extends the session before the current token expires (→ `auth_ok`).
+
+**Server → client.** All messages are `{"type": ..., "ts": <ms>, ...}`; numbers are JSON numbers (floats), order ids are integers, times are epoch ms.
+
+| `type` | Payload |
+| --- | --- |
+| `snapshot` | `reason` (`connect`\|`resync`), `account_id`, `balance` (same shape as `GET /balance`), `positions[]` (same shape as `GET /positions`, incl. `take_profit`/`stop_loss`), `open_orders[]` (order object below). Always the first message after connect and after every Binance reconnect (`resync`). **Replace** local state with it. |
+| `mark_price` | `data[]`: `{symbol, mark_price, index_price, funding_rate, next_funding_time, event_time}`. Sent at most ~1/s per symbol; a slow client receives the latest value only (conflated). |
+| `account_update` | `event_time`, `reason` (`ORDER`, `FUNDING_FEE`, `DEPOSIT`…), `balances[]` `{asset, wallet_balance, cross_wallet_balance, balance_change}`, `positions[]` `{symbol, position_side, position_amt, entry_price, break_even_price, accumulated_realized, unrealized_pnl, margin_type, isolated_wallet}`. A position with `position_amt: 0` was closed. Only changed items are included — **merge** by symbol/asset (+ `position_side`). |
+| `order_update` | `event_time`, `execution_type` (`NEW`, `TRADE`, `CANCELED`, `EXPIRED`, `AMENDMENT`…), `order`: `{order_id, client_order_id, symbol, side, order_type, original_type, time_in_force, status, quantity, filled_qty, price, avg_price, stop_price, reduce_only, close_position, position_side, working_type, activation_price, callback_rate, update_time, last_filled_qty, last_filled_price, commission, commission_asset, trade_id, realized_pnl}`. Upsert by `order_id` (ignore if `update_time` is older); remove from open orders when `status` is `FILLED`/`CANCELED`/`EXPIRED`/`REJECTED`. `snapshot.open_orders[]` uses the same object without the trade fields. |
+| `leverage_update` | `symbol`, `leverage` |
+| `margin_call` | `cross_wallet_balance`, `positions[]` `{symbol, position_side, position_amt, margin_type, mark_price, unrealized_pnl, maint_margin_required}` |
+| `status` | `stream` (`market`\|`user`), `state` (`connected`\|`reconnecting`\|`disconnected`) — Binance-side connectivity; show a "reconnecting" badge, data is resynced automatically |
+| `error` | `code` (Binance code or `null`), `message` (Vietnamese) |
+| `ping` / `pong` | app-level heartbeat every `WS_HEARTBEAT_SECONDS` when idle (protocol-level pings are also handled by uvicorn); `pong` answers a client `ping` |
+| `symbols` / `auth_ok` | acks for `set_symbols` / `auth` (`auth_ok.expires_at` = new token expiry, epoch s) |
+
+**How it works** (`app/ws/`): one market connection `!markPrice@arr@1s` per environment (mainnet `wss://fstream.binance.com`, testnet `wss://stream.binancefuture.com`) shared by all clients, opened by the first client and closed with the last; one user data stream per account (`POST /fapi/v1/listenKey`, `PUT` keepalive every `LISTEN_KEY_KEEPALIVE_SECONDS`=30 min, a `listenKeyExpired` event or `-1125` creates a new key, `DELETE` when the last client leaves). Both reconnect with exponential backoff + jitter (`WS_BACKOFF_BASE`..`WS_BACKOFF_MAX`, equal jitter) and the user stream resyncs every client with a fresh snapshot after each reconnect. Each client has a bounded event queue (`WS_CLIENT_QUEUE_SIZE`); marks are conflated, so one slow browser never blocks the others. Changing/deactivating/deleting an account drops its live sockets; app shutdown closes all sockets and deletes listenKeys.

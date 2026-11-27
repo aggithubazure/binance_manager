@@ -13,9 +13,11 @@ from app.binance.errors import BinanceAPIError, BinanceNetworkError
 from app.binance.exchange_info import ExchangeInfoCache, OrderValidationError
 from app.config import Settings, get_settings
 from app.db import make_engine, make_sessionmaker
+from app.deps import build_binance_client
 from app.models import User
-from app.routers import accounts, auth, exchange_info, futures
+from app.routers import accounts, auth, exchange_info, futures, ws
 from app.security import SecretBox, hash_password
+from app.ws.hub import Hub
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            await app.state.hub.shutdown()
             if refresher is not None:
                 refresher.cancel()
                 await asyncio.gather(refresher, return_exceptions=True)
@@ -82,6 +85,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings.binance_testnet_url,
         timeout=settings.binance_timeout_seconds,
     )
+
+    app.state.hub = Hub(settings, lambda account: build_binance_client(app.state, account))
 
     @app.exception_handler(BinanceAPIError)
     async def binance_api_error(_: Request, exc: BinanceAPIError) -> JSONResponse:
@@ -117,4 +122,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(accounts.router)
     app.include_router(exchange_info.router)
     app.include_router(futures.router)
+    app.include_router(ws.router)
     return app

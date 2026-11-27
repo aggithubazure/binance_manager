@@ -11,6 +11,7 @@ from app.deps import get_current_user, get_secret_box, get_session, make_binance
 from app.models import BinanceAccount
 from app.schemas import AccountCreate, AccountOut, AccountUpdate, ConnectionTestResult
 from app.security import CryptoError, SecretBox, mask_api_key
+from app.ws.client import CLOSE_FORBIDDEN, CLOSE_GOING_AWAY, CLOSE_NOT_FOUND
 
 router = APIRouter(prefix="/api/accounts", tags=["accounts"], dependencies=[Depends(get_current_user)])
 
@@ -79,17 +80,21 @@ async def create_account(
 async def update_account(
     account_id: uuid.UUID,
     body: AccountUpdate,
+    request: Request,
     session: AsyncSession = Depends(get_session),
     box: SecretBox = Depends(get_secret_box),
 ) -> AccountOut:
     account = await _get_or_404(session, account_id)
     changes: dict = {}
+    drop_reason: tuple[int, str] | None = None
     if body.label is not None and body.label != account.label:
         changes["label"] = {"from": account.label, "to": body.label}
         account.label = body.label
     if body.is_active is not None and body.is_active != account.is_active:
         changes["is_active"] = {"from": account.is_active, "to": body.is_active}
         account.is_active = body.is_active
+        if not account.is_active:
+            drop_reason = (CLOSE_FORBIDDEN, "account_inactive")
     if body.api_key is not None and body.api_secret is not None:
         changes["api_key"] = {
             "from": to_out(account, box).api_key,
@@ -99,18 +104,24 @@ async def update_account(
         account.api_key_encrypted = box.encrypt(body.api_key)
         account.api_secret_encrypted = box.encrypt(body.api_secret)
         account.last_verified_at = None
+        drop_reason = drop_reason or (CLOSE_GOING_AWAY, "account_credentials_changed")
         if body.is_testnet is not None and body.is_testnet != account.is_testnet:
             changes["is_testnet"] = {"from": account.is_testnet, "to": body.is_testnet}
             account.is_testnet = body.is_testnet
     if changes:
         add_audit(session, action="ACCOUNT_UPDATE", status="success", account_id=account.id, payload=changes)
     await session.commit()
+    if drop_reason is not None:
+        await request.app.state.hub.disconnect_account(str(account.id), *drop_reason)
     return to_out(account, box)
 
 
 @router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_account(
-    account_id: uuid.UUID, session: AsyncSession = Depends(get_session), box: SecretBox = Depends(get_secret_box)
+    account_id: uuid.UUID,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    box: SecretBox = Depends(get_secret_box),
 ) -> Response:
     account = await _get_or_404(session, account_id)
     add_audit(
@@ -122,6 +133,7 @@ async def delete_account(
     )
     await session.delete(account)
     await session.commit()
+    await request.app.state.hub.disconnect_account(str(account_id), CLOSE_NOT_FOUND, "account_deleted")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
