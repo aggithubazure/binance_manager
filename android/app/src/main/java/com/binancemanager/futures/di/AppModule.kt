@@ -16,9 +16,11 @@ import com.binancemanager.futures.binance.defaultOkHttp
 import com.binancemanager.futures.crypto.KeystoreKeys
 import com.binancemanager.futures.crypto.SecretCipher
 import com.binancemanager.futures.data.Authenticator
+import com.binancemanager.futures.data.FilePendingTpSlStore
 import com.binancemanager.futures.data.KeyManager
 import com.binancemanager.futures.data.TradingStore
 import com.binancemanager.futures.data.UiBus
+import com.binancemanager.futures.domain.PendingTpSlStore
 import com.binancemanager.futures.settings.SettingsRepository
 import com.binancemanager.futures.ui.dashboard.DashboardViewModel
 import com.binancemanager.futures.ui.keys.KeysViewModel
@@ -62,7 +64,8 @@ val appModule = module {
     single<SocketConnector> { OkHttpSocketConnector(get()) }
     single { LiveFeed(get(), get()) }
     single { KeyManager(get(), get(), get(), get(), get()) }
-    single { TradingStore(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single<PendingTpSlStore> { FilePendingTpSlStore(androidContext().filesDir) }
+    single { TradingStore(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
 
     viewModel { TerminalViewModel(get(), get()) }
     viewModel { PositionsViewModel(get()) }

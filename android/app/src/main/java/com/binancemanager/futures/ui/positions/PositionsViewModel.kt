@@ -5,8 +5,10 @@ import androidx.lifecycle.viewModelScope
 import com.binancemanager.futures.data.TradingStore
 import com.binancemanager.futures.domain.ClosePositionRequest
 import com.binancemanager.futures.domain.OpenOrder
+import com.binancemanager.futures.domain.PendingTpSl
 import com.binancemanager.futures.domain.Position
 import com.binancemanager.futures.domain.TpSlRequest
+import com.binancemanager.futures.domain.TpSlSpec
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
 
@@ -23,6 +25,22 @@ class PositionsViewModel(val store: TradingStore) : ViewModel() {
         viewModelScope.launch { store.adjustMargin(p.symbol, amount, add, p.positionSide) }
 
     fun amend(o: OpenOrder, quantity: BigDecimal, price: BigDecimal) = viewModelScope.launch { store.amendOrder(o, quantity, price) }
+
+    suspend fun pendingFor(o: OpenOrder): PendingTpSl? =
+        store.pendingTpSl().firstOrNull { it.symbol == o.symbol && it.orderId == o.orderId }
+
+    suspend fun leverageOf(symbol: String): Int = store.read { it.symbolConfig(symbol) }?.leverage ?: 1
+
+    /** Amends price/quantity (when [amendLimit]) and then saves/clears the TP/SL that waits for the order to fill. */
+    fun saveOrder(o: OpenOrder, amendLimit: Boolean, quantity: BigDecimal?, price: BigDecimal?, tpSlChanged: Boolean, tp: TpSlSpec?, sl: TpSlSpec?) =
+        viewModelScope.launch {
+            var target = o
+            if (amendLimit && quantity != null && price != null) {
+                store.amendOrder(o, quantity, price) ?: return@launch
+                target = o.copy(price = price.toDouble())
+            }
+            if (tpSlChanged) store.setOrderTpSl(target, tp, sl)
+        }
 
     fun cancel(o: OpenOrder) = viewModelScope.launch { store.cancelOrder(o) }
 

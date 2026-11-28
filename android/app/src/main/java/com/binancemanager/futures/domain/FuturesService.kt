@@ -7,6 +7,7 @@ import com.binancemanager.futures.binance.BinanceApiException
 import com.binancemanager.futures.binance.BinanceClient
 import com.binancemanager.futures.binance.BinanceErrors
 import com.binancemanager.futures.binance.BinanceException
+import com.binancemanager.futures.binance.BinanceNetworkException
 import com.binancemanager.futures.binance.ExchangeInfoRepository
 import com.binancemanager.futures.binance.OrderValidationException
 import com.binancemanager.futures.binance.arr
@@ -68,7 +69,7 @@ data class OrderRequest(
         }
         if (type == "MARKET" && (price != null || stopPrice != null)) bad("Lệnh MARKET không nhận giá/giá kích hoạt.")
         if ((takeProfit != null || stopLoss != null) &&
-            (reduceOnly == true || closePosition == true || type in setOf("STOP_MARKET", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"))
+            (reduceOnly == true || closePosition == true || type in setOf("TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"))
         ) {
             bad("TP/SL đi kèm chỉ áp dụng cho lệnh mở vị thế.")
         }
@@ -101,7 +102,16 @@ data class PlaceOrderResult(
     val stopLoss: JsonObject? = null,
     val takeProfitError: String? = null,
     val stopLossError: String? = null,
+    /** TP/SL saved locally; they will be placed once the entry order fills. */
+    val tpSlDeferred: Boolean = false,
 )
+
+/** Outcome of [FuturesService.applyPendingTpSl]; [error] is a Vietnamese message when placing failed. */
+data class PendingTpSlOutcome(val symbol: String, val orderId: Long, val applied: Boolean, val error: String? = null)
+
+private val FILLED_STATUSES = setOf("FILLED", "PARTIALLY_FILLED")
+private val DEAD_STATUSES = setOf("CANCELED", "EXPIRED", "REJECTED", "EXPIRED_IN_MATCH")
+private const val ORDER_NOT_FOUND = -2013
 
 data class SymbolConfig(val symbol: String, val leverage: Int?, val marginType: String?)
 
@@ -116,6 +126,7 @@ class FuturesService(
     private val rules: ExchangeInfoRepository,
     private val audit: AuditSink,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val pending: PendingTpSlStore = InMemoryPendingTpSlStore(),
 ) {
     // --- audit -------------------------------------------------------------------------------
 
@@ -319,6 +330,15 @@ class FuturesService(
         var tpErr: String? = null
         var slErr: String? = null
         val closingSide = if (req.side == "BUY") "SELL" else "BUY"
+        // closePosition orders need an open position: until the entry order has (partly) filled, keep them locally.
+        if (attached.isNotEmpty() && order.str("status") !in FILLED_STATUSES) {
+            val orderId = order.lng("orderId")
+            if (orderId != null) {
+                savePending(req.symbol, orderId, req.positionSide, attached.firstOrNull { it.first == TpSlKind.TAKE_PROFIT }?.third,
+                    attached.firstOrNull { it.first == TpSlKind.STOP_LOSS }?.third, attached.first().second.workingType)
+                return PlaceOrderResult(order, quantity, price, stopPrice, tpSlDeferred = true)
+            }
+        }
         for ((kind, spec, stop) in attached) {
             try {
                 val placed = placeCloseConditional(kind, req.symbol, closingSide, req.positionSide, spec, stop, order.lng("orderId"))
@@ -360,6 +380,96 @@ class FuturesService(
 
     suspend fun cancelOrder(symbol: String, orderId: Long) {
         audited("ORDER_CANCEL", symbol, mapOf("order_id" to orderId)) { client.cancelOrder(symbol, orderId) }
+        pending.remove(accountId, symbol, orderId)
+    }
+
+    // --- TP/SL waiting for an entry order ----------------------------------------------------
+
+    private suspend fun savePending(symbol: String, orderId: Long, positionSide: String?, tp: BigDecimal?, sl: BigDecimal?, workingType: String) {
+        if (tp == null && sl == null) {
+            pending.remove(accountId, symbol, orderId)
+            return
+        }
+        val ps = positionSide?.takeIf { it == "LONG" || it == "SHORT" }
+        pending.put(PendingTpSl(accountId, symbol, orderId, ps, tp?.fmt(), sl?.fmt(), workingType, clock()))
+    }
+
+    suspend fun pendingTpSl(): List<PendingTpSl> = pending.all(accountId)
+
+    /**
+     * Sets (or clears, when both are null) the TP/SL that will be placed once the unfilled entry order [o] fills.
+     * Prices are validated against the order's own price, since that will be the entry.
+     */
+    suspend fun setOrderTpSl(o: OpenOrder, takeProfit: TpSlSpec?, stopLoss: TpSlSpec?) {
+        if (!isOpeningOrder(o.side, o.positionSide, o.reduceOnly, o.closePosition)) {
+            throw OrderValidationException("Lệnh đóng/reduce-only không thể gắn TP/SL.", "INVALID_REQUEST")
+        }
+        val r = rules.getTradableRules(o.symbol, env)
+        var ref = o.price.takeIf { it > 0 } ?: o.stopPrice.takeIf { it > 0 }
+        var refLabel = "giá lệnh"
+        if (ref == null) {
+            ref = BigDecimal(client.markPrice(o.symbol)).toDouble()
+            refLabel = "giá đánh dấu hiện tại"
+        }
+        val refBd = BigDecimal.valueOf(ref)
+        val tp = takeProfit?.let { normalizePrice(r, it.stopPrice, "Giá Take Profit") }
+        val sl = stopLoss?.let { normalizePrice(r, it.stopPrice, "Giá Stop Loss") }
+        tp?.let { validateTpSlDirection(o.side == "BUY", TpSlKind.TAKE_PROFIT, it, refBd, refLabel) }
+        sl?.let { validateTpSlDirection(o.side == "BUY", TpSlKind.STOP_LOSS, it, refBd, refLabel) }
+        val payload = mapOf(
+            "order_id" to o.orderId, "pending" to true,
+            "take_profit" to tp, "stop_loss" to sl,
+        )
+        audited("POSITION_TPSL", o.symbol, payload) {
+            savePending(o.symbol, o.orderId, o.positionSide, tp, sl, (takeProfit ?: stopLoss)?.workingType ?: "MARK_PRICE")
+        }
+    }
+
+    /**
+     * Reacts to the status of an entry order: places its pending TP/SL once it (partly) fills, drops it when the
+     * order dies unfilled. Returns null when there is nothing to report.
+     */
+    suspend fun applyPendingTpSl(symbol: String, orderId: Long, status: String): PendingTpSlOutcome? {
+        val p = pending.all(accountId).firstOrNull { it.symbol == symbol && it.orderId == orderId } ?: return null
+        return when (status) {
+            in FILLED_STATUSES -> {
+                pending.remove(accountId, symbol, orderId)
+                try {
+                    setPositionTpSl(TpSlRequest(symbol, p.positionSide, p.tpSpec(), p.slSpec()))
+                    PendingTpSlOutcome(symbol, orderId, true)
+                } catch (e: BinanceException) {
+                    if (e is BinanceNetworkException) pending.put(p)
+                    PendingTpSlOutcome(symbol, orderId, false, e.userMessage)
+                }
+            }
+            in DEAD_STATUSES -> {
+                pending.remove(accountId, symbol, orderId)
+                null
+            }
+            else -> null
+        }
+    }
+
+    /** Catches fills that happened while the app had no live connection (or before the pending TP/SL was saved). */
+    suspend fun reconcilePendingTpSl(open: List<OpenOrder>): List<PendingTpSlOutcome> {
+        val results = ArrayList<PendingTpSlOutcome>()
+        for (p in pending.all(accountId)) {
+            val live = open.firstOrNull { it.symbol == p.symbol && it.orderId == p.orderId }
+            val status = if (live != null) {
+                live.status
+            } else {
+                try {
+                    client.getOrder(p.symbol, p.orderId).obj().str("status")
+                } catch (e: BinanceApiException) {
+                    if (e.code == ORDER_NOT_FOUND) pending.remove(accountId, p.symbol, p.orderId)
+                    null
+                } catch (e: BinanceNetworkException) {
+                    null
+                }
+            } ?: continue
+            applyPendingTpSl(p.symbol, p.orderId, status)?.let { results += it }
+        }
+        return results
     }
 
     suspend fun cancelAllOrders(symbol: String) {

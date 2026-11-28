@@ -63,6 +63,13 @@ cd android
 3. Bấm **Test** để kiểm tra kết nối và quyền `canTrade`, sau đó **Dùng** để chọn tài khoản.
 4. Qua tab **Terminal**, đặt thử lệnh nhỏ; theo dõi ở tab **Vị thế**.
 
+## TP/SL khi đặt lệnh và khi sửa lệnh
+
+- Trong form đặt lệnh, mục **TP/SL** nhập theo **Giá** hoặc **ROI%** (ROI tính trên margin: giá = entry × (1 ± ROI/100/đòn bẩy); entry là giá limit/stop, hoặc mark với lệnh Market). TP/SL được kiểm tra đúng phía theo Long/Short.
+- Binance Futures không có lệnh kèm TP/SL. Lệnh Market khớp ngay thì TP/SL (`TAKE_PROFIT_MARKET`/`STOP_MARKET`, `closePosition=true`) được đặt ngay. Lệnh Limit/Stop chưa khớp thì TP/SL được **lưu cục bộ** và tự đặt khi lệnh khớp (qua user data stream hoặc khi đồng bộ lại). Vì vậy app cần đang mở/kết nối; nếu lệnh khớp lúc app tắt, TP/SL sẽ được đặt ở lần mở/đồng bộ tiếp theo.
+- Lệnh chờ: bấm **Sửa / TP-SL** để xem, sửa, đặt hoặc xóa (để trống) TP/SL chờ khớp. Lệnh reduce-only/đóng vị thế và Trailing Stop không hỗ trợ TP/SL kèm theo.
+- Vị thế đang mở: nút **TP/SL** hủy các lệnh `closePosition` cũ rồi đặt mới.
+
 ## Bảo mật
 
 - API key/secret được mã hóa bằng Android Keystore (AES-256-GCM, key không xuất được khỏi phần cứng/TEE nếu thiết bị hỗ trợ), chỉ lưu trên máy. Secret không bao giờ được log, không hiển thị lại; UI chỉ hiện key đã che (`vmPU...8k9L`).

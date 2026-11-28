@@ -106,7 +106,7 @@ fun TerminalScreen(vm: TerminalViewModel = koinViewModel()) {
 
     fun submit(side: String) {
         try {
-            buildOrderRequest(form, state.symbol, side, state.dualSide)
+            buildOrderRequest(form, state.symbol, side, state.dualSide, mark?.mark?.let { java.math.BigDecimal.valueOf(it) }, state.leverage ?: 1)
             if (settings.confirmOrders || session.env == Env.MAINNET) pending = side else place(vm, form, side, scope)
         } catch (e: IllegalArgumentException) {
             store.ui.error(e.message ?: "Dữ liệu không hợp lệ.")
@@ -243,7 +243,8 @@ fun TerminalScreen(vm: TerminalViewModel = koinViewModel()) {
 private fun place(vm: TerminalViewModel, form: OrderForm, side: String, scope: kotlinx.coroutines.CoroutineScope) {
     val st = vm.state.value
     val req = try {
-        buildOrderRequest(form, st.symbol, side, st.dualSide)
+        val markNow = vm.store.marks.value[st.symbol]?.mark?.let { java.math.BigDecimal.valueOf(it) }
+        buildOrderRequest(form, st.symbol, side, st.dualSide, markNow, st.leverage ?: 1)
     } catch (e: IllegalArgumentException) {
         vm.store.ui.error(e.message ?: "Dữ liệu không hợp lệ.")
         return

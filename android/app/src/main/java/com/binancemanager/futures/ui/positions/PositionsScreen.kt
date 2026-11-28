@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -18,6 +20,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -33,9 +36,13 @@ import androidx.compose.ui.unit.sp
 import com.binancemanager.futures.account.Env
 import com.binancemanager.futures.domain.ClosePositionRequest
 import com.binancemanager.futures.domain.OpenOrder
+import com.binancemanager.futures.domain.PendingTpSl
 import com.binancemanager.futures.domain.Position
+import com.binancemanager.futures.domain.TpSlKind
 import com.binancemanager.futures.domain.TpSlRequest
 import com.binancemanager.futures.domain.TpSlSpec
+import com.binancemanager.futures.domain.isOpeningOrder
+import com.binancemanager.futures.domain.tpSlPriceFromRoi
 import com.binancemanager.futures.ui.common.Badge
 import com.binancemanager.futures.ui.common.ChipRow
 import com.binancemanager.futures.ui.common.ConfirmDialog
@@ -156,13 +163,59 @@ private fun PositionCard(p: Position, mark: Double, vm: PositionsViewModel, deci
             ) { Text("Đóng", fontSize = 12.sp) }
         }
     }
-    if (tpSl) TpSlDialog(p, decimals, vm) { tpSl = false }
+    if (tpSl) TpSlDialog(p, mark, decimals, vm) { tpSl = false }
     if (close) CloseDialog(p, mark, decimals, vm) { close = false }
     if (margin) MarginDialog(p, vm) { margin = false }
 }
 
 @Composable
-private fun TpSlDialog(p: Position, decimals: Int, vm: PositionsViewModel, onDismiss: () -> Unit) {
+private fun TpSlFields(
+    tp: String,
+    onTp: (String) -> Unit,
+    sl: String,
+    onSl: (String) -> Unit,
+    entry: BigDecimal?,
+    isLong: Boolean,
+    leverage: Int,
+    decimals: Int,
+    tpLabel: String = "Take Profit (để trống = hủy)",
+    slLabel: String = "Stop Loss (để trống = hủy)",
+) {
+    var roi by remember { mutableStateOf(false) }
+    var tpRoi by remember { mutableStateOf("") }
+    var slRoi by remember { mutableStateOf("") }
+    fun fromRoi(text: String, kind: TpSlKind): String? {
+        val v = parseDecimal(text) ?: return null
+        return entry?.let { tpSlPriceFromRoi(isLong, kind, it, v, leverage) }?.setScale(decimals.coerceIn(0, 10), RoundingMode.HALF_UP)?.toPlainString()
+    }
+    DecimalField(tp, { onTp(it) }, tpLabel, Modifier.fillMaxWidth(), suffix = "USDT")
+    DecimalField(sl, { onSl(it) }, slLabel, Modifier.fillMaxWidth(), suffix = "USDT")
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Nhập theo: ", color = TextDim, fontSize = 12.sp)
+        ChipRow(listOf(false, true), roi, { if (it) "ROI %" else "Giá" }, { roi = it })
+    }
+    if (roi) {
+        if (entry == null) {
+            Text("Chưa có giá vào để quy đổi ROI%. Hãy nhập giá.", color = Down, fontSize = 11.sp)
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DecimalField(tpRoi, { tpRoi = it; fromRoi(it, TpSlKind.TAKE_PROFIT)?.let(onTp) }, "TP ROI", Modifier.weight(1f), suffix = "%")
+                DecimalField(slRoi, { slRoi = it; fromRoi(it, TpSlKind.STOP_LOSS)?.let(onSl) }, "SL ROI", Modifier.weight(1f), suffix = "%")
+            }
+            Text(
+                "ROI% tính trên ký quỹ (x$leverage) so với giá vào ${entry.stripTrailingZeros().toPlainString()}; giá tương ứng được điền ở trên.",
+                color = TextDim, fontSize = 11.sp,
+            )
+        }
+    }
+    Text(
+        if (isLong) "Long: TP phải > giá hiện tại, SL phải < giá hiện tại." else "Short: TP phải < giá hiện tại, SL phải > giá hiện tại.",
+        color = TextDim, fontSize = 11.sp,
+    )
+}
+
+@Composable
+private fun TpSlDialog(p: Position, mark: Double, decimals: Int, vm: PositionsViewModel, onDismiss: () -> Unit) {
     var tp by remember { mutableStateOf(p.takeProfit?.let { fmtPrice(it.stopPrice, decimals) }.orEmpty()) }
     var sl by remember { mutableStateOf(p.stopLoss?.let { fmtPrice(it.stopPrice, decimals) }.orEmpty()) }
     var wt by remember { mutableStateOf(p.takeProfit?.workingType ?: p.stopLoss?.workingType ?: "MARK_PRICE") }
@@ -170,9 +223,9 @@ private fun TpSlDialog(p: Position, decimals: Int, vm: PositionsViewModel, onDis
         onDismissRequest = onDismiss,
         title = { Text("TP/SL ${p.symbol} (${p.side})") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                DecimalField(tp, { tp = it }, "Take Profit (để trống = hủy)", Modifier.fillMaxWidth())
-                DecimalField(sl, { sl = it }, "Stop Loss (để trống = hủy)", Modifier.fillMaxWidth())
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text("Entry ${fmtPrice(p.entryPrice, decimals)} • Mark ${fmtPrice(mark, decimals)}", color = TextDim, fontSize = 12.sp)
+                TpSlFields(tp, { tp = it }, sl, { sl = it }, BigDecimal.valueOf(p.entryPrice), p.isLong, p.leverage, decimals)
                 ChipRow(listOf("MARK_PRICE", "CONTRACT_PRICE"), wt, { if (it == "MARK_PRICE") "Mark price" else "Last price" }, { wt = it })
                 Text("Lệnh TP/SL cũ sẽ bị hủy rồi đặt lại (closePosition).", fontSize = 12.sp, color = TextDim)
             }
@@ -184,7 +237,7 @@ private fun TpSlDialog(p: Position, decimals: Int, vm: PositionsViewModel, onDis
                 val oldTp = p.takeProfit
                 val oldSl = p.stopLoss
                 fun changed(v: BigDecimal?, old: com.binancemanager.futures.domain.AttachedOrder?) =
-                    v != null && (old == null || v.toDouble() != old.stopPrice)
+                    v != null && (old == null || v.compareTo(BigDecimal.valueOf(old.stopPrice)) != 0 || old.workingType != wt)
                 val req = TpSlRequest(
                     symbol = p.symbol,
                     positionSide = p.positionSide,
@@ -193,7 +246,11 @@ private fun TpSlDialog(p: Position, decimals: Int, vm: PositionsViewModel, onDis
                     cancelTakeProfit = tp.isBlank() && oldTp != null,
                     cancelStopLoss = sl.isBlank() && oldSl != null,
                 )
-                if (req.takeProfit != null || req.stopLoss != null || req.cancelTakeProfit || req.cancelStopLoss) vm.setTpSl(req)
+                if (req.takeProfit != null || req.stopLoss != null || req.cancelTakeProfit || req.cancelStopLoss) {
+                    vm.setTpSl(req)
+                } else {
+                    vm.store.ui.info("TP/SL không thay đổi.")
+                }
                 onDismiss()
             }) { Text("Lưu") }
         },
@@ -270,6 +327,11 @@ private fun MarginDialog(p: Position, vm: PositionsViewModel, onDismiss: () -> U
 private fun OrderCard(o: OpenOrder, mark: Double, vm: PositionsViewModel, priceDec: Int, qtyDec: Int) {
     var amend by remember { mutableStateOf(false) }
     var cancel by remember { mutableStateOf(false) }
+    var pendingTpSl by remember { mutableStateOf<PendingTpSl?>(null) }
+    val rev by vm.store.pendingRev.collectAsState()
+    val opening = isOpeningOrder(o.side, o.positionSide, o.reduceOnly, o.closePosition) && o.type != "TRAILING_STOP_MARKET"
+    val editable = o.type == "LIMIT" || opening
+    LaunchedEffect(o.orderId, rev) { pendingTpSl = if (opening) vm.pendingFor(o) else null }
     val ref = o.refPrice(mark)
     val usdt = if (ref > 0) o.quantity * ref else 0.0
     SectionCard {
@@ -290,8 +352,14 @@ private fun OrderCard(o: OpenOrder, mark: Double, vm: PositionsViewModel, priceD
             )
         }
         if (o.callbackRate != null) Text("Trailing ${o.callbackRate}%", fontSize = 12.sp, color = TextDim)
+        pendingTpSl?.let { p ->
+            Text(
+                "TP/SL chờ khớp: TP ${p.takeProfit ?: "-"} / SL ${p.stopLoss ?: "-"}",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.primary,
+            )
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (o.type == "LIMIT") OutlinedButton(onClick = { amend = true }, Modifier.weight(1f)) { Text("Sửa") }
+            if (editable) OutlinedButton(onClick = { amend = true }, Modifier.weight(1f)) { Text(if (o.type == "LIMIT") "Sửa / TP-SL" else "TP/SL") }
             OutlinedButton(onClick = { cancel = true }, Modifier.weight(1f)) { Text("Hủy", color = Down) }
         }
     }
@@ -303,37 +371,85 @@ private fun OrderCard(o: OpenOrder, mark: Double, vm: PositionsViewModel, priceD
 
 @Composable
 private fun AmendDialog(o: OpenOrder, priceDec: Int, qtyDec: Int, vm: PositionsViewModel, onDismiss: () -> Unit) {
+    val isLimit = o.type == "LIMIT"
+    val opening = isOpeningOrder(o.side, o.positionSide, o.reduceOnly, o.closePosition) && o.type != "TRAILING_STOP_MARKET"
     var price by remember { mutableStateOf(fmtPrice(o.price, priceDec)) }
     var coin by remember { mutableStateOf(true) }
     var qty by remember { mutableStateOf(fmtPrice(o.quantity, qtyDec)) }
+    var tp by remember { mutableStateOf("") }
+    var sl by remember { mutableStateOf("") }
+    var initTp by remember { mutableStateOf("") }
+    var initSl by remember { mutableStateOf("") }
+    var wt by remember { mutableStateOf("MARK_PRICE") }
+    var leverage by remember { mutableStateOf(1) }
+    LaunchedEffect(o.orderId) {
+        leverage = vm.leverageOf(o.symbol)
+        vm.pendingFor(o)?.let {
+            tp = it.takeProfit.orEmpty()
+            sl = it.stopLoss.orEmpty()
+            initTp = tp
+            initSl = sl
+            wt = it.workingType
+        }
+    }
     val p = parseDecimal(price)
     val q = parseDecimal(qty)
     val coinQty = if (coin) q else if (p != null && p.signum() > 0) q?.divide(p, 12, RoundingMode.DOWN) else null
+    val entry = if (isLimit) p else (o.price.takeIf { it > 0 } ?: o.stopPrice.takeIf { it > 0 })?.let { BigDecimal.valueOf(it) }
+    val tpSlChanged = opening && (tp != initTp || sl != initSl)
+    val tpV = parseDecimal(tp)
+    val slV = parseDecimal(sl)
+    val tpSlValid = (tp.isBlank() || tpV != null && tpV.signum() > 0) && (sl.isBlank() || slV != null && slV.signum() > 0)
+    val limitValid = !isLimit || (p != null && p.signum() > 0 && coinQty != null && coinQty.signum() > 0)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Sửa lệnh ${o.symbol}") },
+        title = { Text(if (isLimit) "Sửa lệnh ${o.symbol}" else "TP/SL lệnh ${o.symbol}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                DecimalField(price, { price = it }, "Giá", Modifier.fillMaxWidth(), suffix = "USDT")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    DecimalField(qty, { qty = it }, "Khối lượng", Modifier.weight(1f), suffix = if (coin) "coin" else "USDT")
-                    OutlinedButton(onClick = {
-                        // switch unit and convert the current value so the order size stays the same
-                        val pv = p
-                        val qv = q
-                        if (pv != null && qv != null && pv.signum() > 0) {
-                            qty = if (coin) qv.multiply(pv).setScale(2, RoundingMode.DOWN).toPlainString()
-                            else qv.divide(pv, qtyDec.coerceAtLeast(0), RoundingMode.DOWN).toPlainString()
-                        }
-                        coin = !coin
-                    }) { Text(if (coin) "→ USDT" else "→ Coin", fontSize = 12.sp) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+                if (isLimit) {
+                    DecimalField(price, { price = it }, "Giá", Modifier.fillMaxWidth(), suffix = "USDT")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        DecimalField(qty, { qty = it }, "Khối lượng", Modifier.weight(1f), suffix = if (coin) "coin" else "USDT")
+                        OutlinedButton(onClick = {
+                            // switch unit and convert the current value so the order size stays the same
+                            val pv = p
+                            val qv = q
+                            if (pv != null && qv != null && pv.signum() > 0) {
+                                qty = if (coin) qv.multiply(pv).setScale(2, RoundingMode.DOWN).toPlainString()
+                                else qv.divide(pv, qtyDec.coerceAtLeast(0), RoundingMode.DOWN).toPlainString()
+                            }
+                            coin = !coin
+                        }) { Text(if (coin) "→ USDT" else "→ Coin", fontSize = 12.sp) }
+                    }
+                }
+                if (opening) {
+                    Text("TP/SL khi lệnh khớp", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
+                    TpSlFields(
+                        tp, { tp = it }, sl, { sl = it }, entry, o.side == "BUY", leverage, priceDec,
+                        tpLabel = "Take Profit (để trống = xóa)", slLabel = "Stop Loss (để trống = xóa)",
+                    )
+                    ChipRow(listOf("MARK_PRICE", "CONTRACT_PRICE"), wt, { if (it == "MARK_PRICE") "Mark price" else "Last price" }, { wt = it })
+                    Text(
+                        "Binance không cho gắn TP/SL vào lệnh chưa khớp (closePosition cần có vị thế). TP/SL ở đây được lưu trên máy " +
+                            "và tự đặt khi lệnh khớp (cần mở app; sẽ đồng bộ khi mở lại). Hủy lệnh sẽ bỏ TP/SL chờ. " +
+                            "Nếu đã có vị thế, hãy sửa TP/SL ở tab Vị thế.",
+                        color = TextDim, fontSize = 11.sp,
+                    )
+                } else {
+                    Text("Lệnh đóng vị thế/reduce-only không gắn được TP/SL.", color = TextDim, fontSize = 12.sp)
                 }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { vm.amend(o, coinQty!!, p!!); onDismiss() },
-                enabled = p != null && p.signum() > 0 && coinQty != null && coinQty.signum() > 0,
+                onClick = {
+                    val spec = { v: BigDecimal? -> v?.let { TpSlSpec(it, wt) } }
+                    val limitChanged = isLimit && p != null && coinQty != null &&
+                        (p.compareTo(BigDecimal.valueOf(o.price)) != 0 || coinQty.compareTo(BigDecimal.valueOf(o.quantity)) != 0)
+                    vm.saveOrder(o, limitChanged, coinQty, p, tpSlChanged, spec(tpV), spec(slV))
+                    onDismiss()
+                },
+                enabled = limitValid && tpSlValid,
             ) { Text("Lưu") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy bỏ") } },

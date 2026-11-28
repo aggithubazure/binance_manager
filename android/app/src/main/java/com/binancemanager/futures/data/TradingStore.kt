@@ -14,11 +14,16 @@ import com.binancemanager.futures.domain.Balance
 import com.binancemanager.futures.domain.BulkResult
 import com.binancemanager.futures.domain.ClosePositionRequest
 import com.binancemanager.futures.domain.FuturesService
+import com.binancemanager.futures.domain.InMemoryPendingTpSlStore
 import com.binancemanager.futures.domain.OpenOrder
 import com.binancemanager.futures.domain.OrderRequest
+import com.binancemanager.futures.domain.PendingTpSl
+import com.binancemanager.futures.domain.PendingTpSlOutcome
+import com.binancemanager.futures.domain.PendingTpSlStore
 import com.binancemanager.futures.domain.PlaceOrderResult
 import com.binancemanager.futures.domain.Position
 import com.binancemanager.futures.domain.TpSlRequest
+import com.binancemanager.futures.domain.TpSlSpec
 import com.binancemanager.futures.settings.AppSettings
 import com.binancemanager.futures.settings.SettingsRepository
 import com.binancemanager.futures.ws.AccountUpdate
@@ -64,6 +69,7 @@ class TradingStore(
     private val timeSync: TimeSync,
     val ui: UiBus,
     private val authenticator: Authenticator,
+    private val pendingTpSl: PendingTpSlStore = InMemoryPendingTpSlStore(),
 ) {
     val settings: StateFlow<AppSettings> = settingsRepo.settings.stateIn(scope, SharingStarted.Eagerly, AppSettings())
 
@@ -126,7 +132,7 @@ class TradingStore(
                 val creds = accounts.credentials(account.id)
                 if (creds != null) {
                     client = BinanceClient(http, env.restUrl, creds, timeSync)
-                    service = FuturesService(account.id, account.name, env, client, exchange, audit)
+                    service = FuturesService(account.id, account.name, env, client, exchange, audit, pending = pendingTpSl)
                 }
             } catch (e: DecryptionException) {
                 ui.error("Không giải mã được key '${account.name}'. Hãy xóa và thêm lại key.")
@@ -191,6 +197,7 @@ class TradingStore(
                 _orders.value = o
                 _positions.value = p.await()
                 _balance.value = balance.await()
+                reconcilePending(service, o)
             }
         } catch (e: BinanceException) {
             ui.error(e.userMessage)
@@ -199,10 +206,36 @@ class TradingStore(
         }
     }
 
+    private val _pendingRev = MutableStateFlow(0)
+    /** Bumped whenever the locally stored pending TP/SL may have changed. */
+    val pendingRev: StateFlow<Int> = _pendingRev
+    private fun bumpPending() = _pendingRev.update { it + 1 }
+
+    private suspend fun reconcilePending(service: FuturesService, open: List<OpenOrder>) {
+        try {
+            service.reconcilePendingTpSl(open).forEach(::reportPending)
+        } catch (e: BinanceException) {
+            ui.error(e.userMessage)
+        }
+        bumpPending()
+    }
+
+    private fun reportPending(r: PendingTpSlOutcome) {
+        if (r.applied) ui.info("Đã đặt TP/SL cho ${r.symbol} sau khi lệnh khớp.")
+        else ui.error("Lệnh ${r.symbol} đã khớp nhưng đặt TP/SL thất bại: ${r.error}")
+    }
+
     private fun onEvent(event: UserEvent) {
         when (event) {
             is OrderUpdate -> {
                 val o = event.order
+                _session.value.service?.let { service ->
+                    scope.launch {
+                        service.applyPendingTpSl(o.symbol, o.orderId, o.status)?.let(::reportPending)
+                        bumpPending()
+                        scheduleRefresh()
+                    }
+                }
                 _orders.update { list ->
                     val rest = list.filterNot { it.orderId == o.orderId }
                     when {
@@ -269,8 +302,16 @@ class TradingStore(
             append("Đã đặt lệnh ${req.type} ${req.side} ${req.symbol}")
             r.takeProfitError?.let { append(". Lỗi TP: $it") }
             r.stopLossError?.let { append(". Lỗi SL: $it") }
+            if (r.tpSlDeferred) append(". TP/SL đã lưu và sẽ tự đặt khi lệnh khớp")
         }
     }) { it.placeOrder(req) }
+
+    suspend fun pendingTpSl(): List<PendingTpSl> = read { it.pendingTpSl() } ?: emptyList()
+
+    suspend fun setOrderTpSl(o: OpenOrder, tp: TpSlSpec?, sl: TpSlSpec?) =
+        act(true, { if (tp == null && sl == null) "Đã xóa TP/SL chờ của lệnh #${o.orderId}" else "Đã lưu TP/SL, sẽ đặt khi lệnh #${o.orderId} khớp" }) {
+            it.setOrderTpSl(o, tp, sl)
+        }.also { bumpPending() }
 
     suspend fun amendOrder(o: OpenOrder, quantity: BigDecimal, price: BigDecimal) =
         act(true, { "Đã sửa lệnh #${o.orderId}" }) { it.amendOrder(o.symbol, o.orderId, o.side, quantity, price) }

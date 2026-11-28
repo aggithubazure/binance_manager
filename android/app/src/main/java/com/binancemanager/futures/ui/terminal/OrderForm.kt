@@ -2,7 +2,9 @@ package com.binancemanager.futures.ui.terminal
 
 import com.binancemanager.futures.binance.SymbolRules
 import com.binancemanager.futures.domain.OrderRequest
+import com.binancemanager.futures.domain.TpSlKind
 import com.binancemanager.futures.domain.TpSlSpec
+import com.binancemanager.futures.domain.tpSlPriceFromRoi
 import com.binancemanager.futures.ui.common.parseDecimal
 import java.math.BigDecimal
 
@@ -32,16 +34,45 @@ data class OrderForm(
     val workingType: String = "MARK_PRICE",
     val takeProfit: String = "",
     val stopLoss: String = "",
+    /** TP/SL inputs are ROI % (on margin, leverage-adjusted) instead of prices. */
+    val tpSlRoi: Boolean = false,
 ) {
     val needsPrice get() = type == "LIMIT" || type == "STOP"
     val needsStop get() = type == "STOP" || type == "STOP_MARKET"
     val isTrailing get() = type == "TRAILING_STOP_MARKET"
-    val allowsTpSl get() = type == "LIMIT" || type == "MARKET" || type == "STOP"
+    val allowsTpSl get() = type == "LIMIT" || type == "MARKET" || type == "STOP" || type == "STOP_MARKET"
     val hasTrigger get() = needsStop || isTrailing
+
+    /** Why TP/SL fields are unavailable for the current form, or null when they can be used. */
+    val tpSlBlockedReason: String?
+        get() = when {
+            reduceOnly || hedgeClose -> "TP/SL chỉ áp dụng cho lệnh MỞ vị thế (đang bật Reduce-only / đóng vị thế)."
+            isTrailing -> "Lệnh Trailing Stop không hỗ trợ TP/SL kèm theo. Hãy đặt TP/SL sau khi có vị thế (tab Vị thế → TP/SL)."
+            else -> null
+        }
+    val tpSlActive get() = allowsTpSl && tpSlBlockedReason == null
+    /** Entry price the TP/SL will be measured against, when known without market data. */
+    val entryHint: BigDecimal? get() = if (needsPrice) parseDecimal(price) else if (needsStop) parseDecimal(stopPrice) else null
+}
+
+const val TPSL_NOTE =
+    "Binance Futures không có TP/SL gắn sẵn trong lệnh. Lệnh MARKET khớp ngay: TP/SL được đặt ngay (closePosition). " +
+        "Lệnh chưa khớp (Limit/Stop): TP/SL được lưu trên máy và tự đặt khi lệnh khớp — cần mở app (sẽ đồng bộ khi mở lại); " +
+        "nếu hủy lệnh thì TP/SL chờ bị bỏ."
+
+/**
+ * Converts a TP/SL form input into a price. In ROI mode the input is a percent of margin, resolved against [entry].
+ */
+fun resolveTpSlInput(text: String, roi: Boolean, kind: TpSlKind, isLong: Boolean, entry: BigDecimal?, leverage: Int, label: String): BigDecimal {
+    val v = parseDecimal(text)?.takeIf { it.signum() > 0 } ?: throw IllegalArgumentException("Hãy nhập $label hợp lệ (> 0).")
+    if (!roi) return v
+    val e = entry?.takeIf { it.signum() > 0 } ?: throw IllegalArgumentException("Chưa có giá vào lệnh để quy đổi ROI% → giá. Hãy nhập giá thay vì ROI%.")
+    return tpSlPriceFromRoi(isLong, kind, e, v, leverage)
+        ?: throw IllegalArgumentException("$label: ROI% quá lớn, giá tính ra không hợp lệ.")
 }
 
 /** Throws [IllegalArgumentException] with a Vietnamese message when the form is incomplete. */
-fun buildOrderRequest(f: OrderForm, symbol: String, side: String, hedge: Boolean): OrderRequest {
+fun buildOrderRequest(f: OrderForm, symbol: String, side: String, hedge: Boolean, markPrice: BigDecimal? = null, leverage: Int = 1): OrderRequest {
     fun need(text: String, label: String): BigDecimal =
         parseDecimal(text)?.takeIf { it.signum() > 0 } ?: throw IllegalArgumentException("Hãy nhập $label hợp lệ (> 0).")
 
@@ -53,8 +84,11 @@ fun buildOrderRequest(f: OrderForm, symbol: String, side: String, hedge: Boolean
     } else {
         null
     }
-    val tpSl = f.allowsTpSl && !f.reduceOnly
-    fun spec(text: String, label: String) = if (tpSl && text.isNotBlank()) TpSlSpec(need(text, label), f.workingType) else null
+    val tpSl = f.tpSlActive
+    val isLong = side == "BUY"
+    val entry = f.entryHint ?: markPrice
+    fun spec(text: String, kind: TpSlKind, label: String) =
+        if (tpSl && text.isNotBlank()) TpSlSpec(resolveTpSlInput(text, f.tpSlRoi, kind, isLong, entry, leverage, label), f.workingType) else null
     return OrderRequest(
         symbol = symbol,
         side = side,
@@ -69,8 +103,8 @@ fun buildOrderRequest(f: OrderForm, symbol: String, side: String, hedge: Boolean
         workingType = if (f.hasTrigger) f.workingType else null,
         activationPrice = if (f.isTrailing && f.activation.isNotBlank()) need(f.activation, "giá kích hoạt trailing") else null,
         callbackRate = if (f.isTrailing) need(f.callback, "callback rate (%)") else null,
-        takeProfit = spec(f.takeProfit, "giá TP"),
-        stopLoss = spec(f.stopLoss, "giá SL"),
+        takeProfit = spec(f.takeProfit, TpSlKind.TAKE_PROFIT, "TP"),
+        stopLoss = spec(f.stopLoss, TpSlKind.STOP_LOSS, "SL"),
     )
 }
 
@@ -81,9 +115,13 @@ fun describeOrder(f: OrderForm, symbol: String, side: String, rules: SymbolRules
     if (f.needsPrice) append("Giá: ").append(f.price).append('\n')
     if (f.needsStop) append("Giá kích hoạt: ").append(f.stopPrice).append('\n')
     if (f.isTrailing) append("Callback: ").append(f.callback).append("%\n")
-    if (f.allowsTpSl && !f.reduceOnly) {
-        if (f.takeProfit.isNotBlank()) append("TP: ").append(f.takeProfit).append('\n')
-        if (f.stopLoss.isNotBlank()) append("SL: ").append(f.stopLoss).append('\n')
+    if (f.tpSlActive) {
+        val unit = if (f.tpSlRoi) "% ROI" else ""
+        if (f.takeProfit.isNotBlank()) append("TP: ").append(f.takeProfit).append(unit).append('\n')
+        if (f.stopLoss.isNotBlank()) append("SL: ").append(f.stopLoss).append(unit).append('\n')
+        if ((f.takeProfit.isNotBlank() || f.stopLoss.isNotBlank()) && f.type != "MARKET") {
+            append("(TP/SL sẽ tự đặt khi lệnh khớp)\n")
+        }
     }
     if (f.reduceOnly) append("Reduce-only\n")
 }.trim()

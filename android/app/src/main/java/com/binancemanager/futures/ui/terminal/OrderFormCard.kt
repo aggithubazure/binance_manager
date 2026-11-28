@@ -108,10 +108,33 @@ fun OrderFormCard(
                 Switch(form.reduceOnly, { onForm(form.copy(reduceOnly = it)) })
             }
         }
-        if (form.allowsTpSl && !form.reduceOnly) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DecimalField(form.takeProfit, { onForm(form.copy(takeProfit = it)) }, "TP (tùy chọn)", Modifier.weight(1f))
-                DecimalField(form.stopLoss, { onForm(form.copy(stopLoss = it)) }, "SL (tùy chọn)", Modifier.weight(1f))
+        val blocked = form.tpSlBlockedReason
+        if (form.allowsTpSl) {
+            if (blocked != null) {
+                Text(blocked, color = TextDim, fontSize = 11.sp)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("TP/SL kèm theo: ", color = TextDim, fontSize = 12.sp)
+                    ChipRow(listOf(false, true), form.tpSlRoi, { if (it) "ROI %" else "Giá" }, { onForm(form.copy(tpSlRoi = it)) })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DecimalField(
+                        form.takeProfit, { onForm(form.copy(takeProfit = it)) },
+                        if (form.tpSlRoi) "TP ROI (tùy chọn)" else "TP giá (tùy chọn)", Modifier.weight(1f),
+                        suffix = if (form.tpSlRoi) "%" else "USDT",
+                    )
+                    DecimalField(
+                        form.stopLoss, { onForm(form.copy(stopLoss = it)) },
+                        if (form.tpSlRoi) "SL ROI (tùy chọn)" else "SL giá (tùy chọn)", Modifier.weight(1f),
+                        suffix = if (form.tpSlRoi) "%" else "USDT",
+                    )
+                }
+                Text(
+                    (if (form.tpSlRoi) "ROI% tính trên ký quỹ (đòn bẩy x$leverage), so với giá vào lệnh. " else "") +
+                        "Mua/Long: TP > giá vào, SL < giá vào. Bán/Short: ngược lại.",
+                    color = TextDim, fontSize = 11.sp,
+                )
+                Text(TPSL_NOTE, color = TextDim, fontSize = 11.sp)
             }
         }
 

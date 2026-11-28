@@ -48,6 +48,9 @@ class FuturesServiceTest {
         order(13, "LIMIT", "BUY", false, price = "50000"),
     ).joinToString(",") + "]"
     private var cancelResponse: () -> MockResponse = { MockResponse().setBody("""{"orderId":0,"status":"CANCELED"}""") }
+    private var placeStatus = "FILLED"
+    private var getOrderStatus = "FILLED"
+    private val pendingStore = InMemoryPendingTpSlStore()
 
     private fun riskRow(amt: String, ps: String) =
         """[{"symbol":"BTCUSDT","positionAmt":"$amt","entryPrice":"64000","markPrice":"65000","liquidationPrice":"50000","leverage":"10",
@@ -65,8 +68,10 @@ class FuturesServiceTest {
                         path == "/fapi/v2/positionRisk" -> MockResponse().setBody(positionRisk)
                         path == "/fapi/v1/openOrders" -> MockResponse().setBody(openOrders)
                         path == "/fapi/v1/order" && request.method == "DELETE" -> cancelResponse()
+                        path == "/fapi/v1/order" && request.method == "GET" ->
+                            MockResponse().setBody("""{"orderId":${request.requestUrl!!.queryParameter("orderId")},"symbol":"BTCUSDT","status":"$getOrderStatus"}""")
                         path == "/fapi/v1/order" && request.method == "POST" ->
-                            MockResponse().setBody("""{"orderId":${100 + requests.size},"symbol":"BTCUSDT","status":"NEW"}""")
+                            MockResponse().setBody("""{"orderId":${100 + requests.size},"symbol":"BTCUSDT","status":"$placeStatus"}""")
                         else -> MockResponse().setResponseCode(404).setBody("""{"code":-1,"msg":"unexpected $path"}""")
                     }
                 }
@@ -84,7 +89,7 @@ class FuturesServiceTest {
             override fun write(env: Env, value: String) = Unit
         }
         val rules = ExchangeInfoRepository({ client }, store)
-        return FuturesService("acc1", "Test", Env.MAINNET, client, rules, AuditSink { audits += it }, { 1L })
+        return FuturesService("acc1", "Test", Env.MAINNET, client, rules, AuditSink { audits += it }, { 1L }, pendingStore)
     }
 
     private fun mutating() = requests.filter { it.method != "GET" }
@@ -183,6 +188,135 @@ class FuturesServiceTest {
         assertEquals(listOf("SELL", "SELL"), posts.drop(1).map { it.q("side") })
         assertTrue(posts.drop(1).all { it.q("closePosition") == "true" })
         assertEquals(null, result.takeProfitError)
+        assertFalse(result.tpSlDeferred)
+    }
+
+    private fun pendingLimitOrder(tp: String? = "70000", sl: String? = "60000") = OrderRequest(
+        "BTCUSDT", "BUY", "LIMIT", quantity = BigDecimal("0.01"), price = BigDecimal("65000"),
+        takeProfit = tp?.let { TpSlSpec(BigDecimal(it)) }, stopLoss = sl?.let { TpSlSpec(BigDecimal(it)) },
+    )
+
+    @Test fun `unfilled limit order keeps tp and sl locally instead of sending closePosition orders`() = runBlocking {
+        placeStatus = "NEW"
+        val result = service().placeOrder(pendingLimitOrder())
+        assertTrue(result.tpSlDeferred)
+        assertEquals(listOf("LIMIT"), mutating().map { it.q("type") })
+        val saved = pendingStore.all("acc1").single()
+        assertEquals("70000", saved.takeProfit)
+        assertEquals("60000", saved.stopLoss)
+        assertEquals(result.order["orderId"].toString().toLong(), saved.orderId)
+    }
+
+    @Test fun `wrong side tp on a limit order is rejected before the order is sent`() = runBlocking {
+        placeStatus = "NEW"
+        try {
+            service().placeOrder(pendingLimitOrder(tp = "60000", sl = null))
+            fail()
+        } catch (e: OrderValidationException) {
+            assertEquals("INVALID_TPSL_PRICE", e.code)
+        }
+        assertTrue(mutating().isEmpty())
+        assertTrue(pendingStore.all("acc1").isEmpty())
+    }
+
+    @Test fun `stop market entry may carry tp and sl`() = runBlocking {
+        placeStatus = "NEW"
+        val result = service().placeOrder(
+            OrderRequest("BTCUSDT", "BUY", "STOP_MARKET", quantity = BigDecimal("0.01"), stopPrice = BigDecimal("66000"), takeProfit = TpSlSpec(BigDecimal("70000"))),
+        )
+        assertTrue(result.tpSlDeferred)
+        assertEquals("70000", pendingStore.all("acc1").single().takeProfit)
+    }
+
+    @Test fun `pending tp and sl are placed as closePosition orders once the entry fills`() = runBlocking {
+        placeStatus = "NEW"
+        val svc = service()
+        val orderId = svc.placeOrder(pendingLimitOrder()).order["orderId"].toString().toLong()
+        requests.clear()
+
+        assertNull(svc.applyPendingTpSl("BTCUSDT", orderId, "NEW"))
+        assertTrue(mutating().isEmpty())
+
+        val outcome = svc.applyPendingTpSl("BTCUSDT", orderId, "FILLED")!!
+        assertTrue(outcome.applied)
+        val posts = mutating().filter { it.method == "POST" }
+        assertEquals(setOf("TAKE_PROFIT_MARKET", "STOP_MARKET"), posts.map { it.q("type") }.toSet())
+        assertTrue(posts.all { it.q("closePosition") == "true" && it.q("side") == "SELL" && it.q("workingType") == "MARK_PRICE" })
+        assertTrue(pendingStore.all("acc1").isEmpty())
+    }
+
+    @Test fun `pending tp and sl are dropped when the entry order is cancelled`() = runBlocking {
+        placeStatus = "NEW"
+        val svc = service()
+        val orderId = svc.placeOrder(pendingLimitOrder()).order["orderId"].toString().toLong()
+        requests.clear()
+        assertNull(svc.applyPendingTpSl("BTCUSDT", orderId, "CANCELED"))
+        assertTrue(pendingStore.all("acc1").isEmpty())
+        assertTrue(mutating().isEmpty())
+    }
+
+    @Test fun `reconcile places tp and sl for entries that filled while the app was away`() = runBlocking {
+        placeStatus = "NEW"
+        val svc = service()
+        val orderId = svc.placeOrder(pendingLimitOrder(sl = null)).order["orderId"].toString().toLong()
+        requests.clear()
+        getOrderStatus = "FILLED"
+        val results = svc.reconcilePendingTpSl(emptyList())
+        assertEquals(listOf(true), results.map { it.applied })
+        assertEquals(orderId, results.single().orderId)
+        assertTrue(mutating().any { it.method == "POST" && it.q("type") == "TAKE_PROFIT_MARKET" })
+    }
+
+    @Test fun `reconcile keeps pending while the entry is still open and drops it when cancelled`() = runBlocking {
+        placeStatus = "NEW"
+        val svc = service()
+        val orderId = svc.placeOrder(pendingLimitOrder()).order["orderId"].toString().toLong()
+        val live = parseOpenOrderForTest(orderId)
+        assertTrue(svc.reconcilePendingTpSl(listOf(live)).isEmpty())
+        assertEquals(1, pendingStore.all("acc1").size)
+        getOrderStatus = "CANCELED"
+        svc.reconcilePendingTpSl(emptyList())
+        assertTrue(pendingStore.all("acc1").isEmpty())
+    }
+
+    private fun parseOpenOrderForTest(id: Long) = OpenOrder(
+        id, null, "BTCUSDT", "BUY", "LIMIT", "LIMIT", "GTC", "NEW", 0.01, 0.0, 65000.0, 0.0, 0.0,
+        reduceOnly = false, closePosition = false, positionSide = "BOTH", workingType = null, activationPrice = null, callbackRate = null, updateTime = 1,
+    )
+
+    @Test fun `tp and sl of an existing unfilled order can be set validated and cleared`() = runBlocking {
+        val svc = service()
+        val o = parseOpenOrderForTest(777)
+        try {
+            svc.setOrderTpSl(o, TpSlSpec(BigDecimal("64000")), null)
+            fail()
+        } catch (e: OrderValidationException) {
+            assertEquals("INVALID_TPSL_PRICE", e.code)
+        }
+        svc.setOrderTpSl(o, TpSlSpec(BigDecimal("70000.07")), TpSlSpec(BigDecimal("60000")))
+        val saved = pendingStore.all("acc1").single()
+        assertEquals(777L, saved.orderId)
+        assertEquals("70000", BigDecimal(saved.takeProfit!!).stripTrailingZeros().toPlainString())
+        svc.setOrderTpSl(o, null, null)
+        assertTrue(pendingStore.all("acc1").isEmpty())
+        assertTrue(mutating().isEmpty())
+    }
+
+    @Test fun `reduce only and closing orders cannot get tp or sl`() = runBlocking {
+        try {
+            service().setOrderTpSl(parseOpenOrderForTest(1).copy(reduceOnly = true), TpSlSpec(BigDecimal("70000")), null)
+            fail()
+        } catch (e: OrderValidationException) {
+            assertEquals("INVALID_REQUEST", e.code)
+        }
+    }
+
+    @Test fun `cancelling an order also removes its pending tp and sl`() = runBlocking {
+        placeStatus = "NEW"
+        val svc = service()
+        val orderId = svc.placeOrder(pendingLimitOrder()).order["orderId"].toString().toLong()
+        svc.cancelOrder("BTCUSDT", orderId)
+        assertTrue(pendingStore.all("acc1").isEmpty())
     }
 
     @Test fun `audit log records the action and never the credentials`() = runBlocking {

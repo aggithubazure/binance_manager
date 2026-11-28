@@ -25,6 +25,18 @@ fun validateTpSlDirection(isLong: Boolean, kind: TpSlKind, stop: BigDecimal, ref
 }
 
 /**
+ * Price at which a position entered at [entry] with [leverage] reaches [roiPercent] ROI
+ * (profit for TP, loss for SL). Returns null if the result is not a positive price.
+ */
+fun tpSlPriceFromRoi(isLong: Boolean, kind: TpSlKind, entry: BigDecimal, roiPercent: BigDecimal, leverage: Int): BigDecimal? {
+    if (entry.signum() <= 0 || roiPercent.signum() <= 0 || leverage <= 0) return null
+    val move = roiPercent.divide(BigDecimal(100) * BigDecimal(leverage), 12, java.math.RoundingMode.HALF_UP)
+    val up = (kind == TpSlKind.TAKE_PROFIT) == isLong
+    val price = entry * (if (up) BigDecimal.ONE + move else BigDecimal.ONE - move)
+    return price.takeIf { it.signum() > 0 }
+}
+
+/**
  * Existing closePosition TP/SL orders that must be cancelled before placing the new ones:
  * same symbol and position side, of a replaced kind.
  */

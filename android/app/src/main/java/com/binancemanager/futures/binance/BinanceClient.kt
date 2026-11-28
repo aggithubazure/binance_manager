@@ -171,6 +171,9 @@ class BinanceClient(
 
     suspend fun newOrder(params: Map<String, Any?>) = signedPost("/fapi/v1/order", params)
     suspend fun modifyOrder(params: Map<String, Any?>) = signedPut("/fapi/v1/order", params)
+    suspend fun getOrder(symbol: String, orderId: Long) =
+        signedGet("/fapi/v1/order", mapOf("symbol" to symbol, "orderId" to orderId))
+
     suspend fun cancelOrder(symbol: String, orderId: Long) =
         signedDelete("/fapi/v1/order", mapOf("symbol" to symbol, "orderId" to orderId))
 
