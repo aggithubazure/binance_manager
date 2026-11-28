@@ -222,6 +222,8 @@ export interface ToastItem {
   type: "ok" | "er" | "in";
   title: string;
   msg?: string;
+  /** auto-dismiss delay (ms); default 4400 */
+  ms?: number;
 }
 
 export type WsState = "idle" | "connecting" | "live" | "reconnecting" | "failed";

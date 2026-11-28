@@ -9,9 +9,9 @@ import type { ToastItem } from "@/lib/types";
 function Toast({ t }: { t: ToastItem }) {
   const dismiss = useStore((s) => s.dismissToast);
   useEffect(() => {
-    const id = setTimeout(() => dismiss(t.id), 4400);
+    const id = setTimeout(() => dismiss(t.id), t.ms ?? 4400);
     return () => clearTimeout(id);
-  }, [t.id, dismiss]);
+  }, [t.id, t.ms, dismiss]);
   const Icon = t.type === "ok" ? Check : t.type === "er" ? X : Zap;
   return (
     <div

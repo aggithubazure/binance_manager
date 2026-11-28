@@ -7,6 +7,7 @@ import { fromApiPosition, fromRestOrder, fromWsOrder, mergeAccountPosition, ORDE
 import type { Marks } from "@/lib/calc";
 import { dstr, fmt, num } from "@/lib/utils";
 import { checkTpSl, pendingKey, PENDING_MIN_AGE_MS, readPending, roiToPrice, writePending } from "@/lib/tpsl";
+import { DEFAULT_NOTIFY, OrderNotifier, playTone, readNotify, requestDesktopPermission, showDesktop, writeNotify, type NotifySettings } from "@/lib/notify";
 import type {
   ApiAccount,
   ApiPosition,
@@ -94,7 +95,9 @@ interface State {
   toasts: ToastItem[];
   pending: Record<string, PendingTpSl>;
 
-  toast: (type: ToastItem["type"], title: string, msg?: string) => void;
+  notify: NotifySettings;
+  setNotify: (patch: Partial<NotifySettings>) => Promise<void>;
+  toast: (type: ToastItem["type"], title: string, msg?: string, ms?: number) => void;
   dismissToast: (id: number) => void;
   fail: (title: string, e: unknown) => void;
 
@@ -141,7 +144,8 @@ let socket: FuturesSocket | null = null;
 let connSeq = 0;
 let sentSymbols = "";
 let resyncTimer: ReturnType<typeof setTimeout> | null = null;
-
+const notifier = new OrderNotifier();
+const localCancelled = new Set<number>();
 const ls = {
   get: (k: string) => (typeof window === "undefined" ? null : window.localStorage.getItem(k)),
   set: (k: string, v: string) => typeof window !== "undefined" && window.localStorage.setItem(k, v),
@@ -170,6 +174,19 @@ export const useStore = create<State>()(
     };
     const dpOf = (sym: string) => get().rules[sym]?.price_precision ?? 2;
     const baseOf = (sym: string) => get().rules[sym]?.base_asset ?? sym.replace(/USDT$/, "");
+
+    // Orders the user cancelled themselves (already confirmed by a toast): no second "cancelled" notice.
+    const announceOrder = (msg: WsMessage, sym: string, status: string) => {
+      const s = get();
+      const oid = Number((msg.order as Record<string, unknown>).order_id);
+      if (status === "CANCELED" && localCancelled.delete(oid)) return;
+      const label = s.accounts.find((a) => a.id === s.acct)?.label ?? "";
+      const n = notifier.describe(msg, s.acct ?? "",  { account: label, dp: dpOf(sym), base: baseOf(sym) }, s.notify);
+      if (!n) return;
+      s.toast(n.tone, n.title, n.body, n.kind === "liq" ? 15000 : 8000);
+      if (s.notify.sound) playTone(n.kind);
+      if (s.notify.desktop) showDesktop(n);
+    };
 
     const errTitle = (title: string, e: unknown) => {
       if (e instanceof ApiError && e.code !== null && e.code !== "") return `${title} (${e.code})`;
@@ -353,12 +370,7 @@ export const useStore = create<State>()(
             } else if (i < 0) s.orders.unshift(incoming);
             else if (incoming.ut >= s.orders[i].ut) s.orders[i] = incoming;
           });
-          if (status === "FILLED") {
-            const avg = Number(raw.avg_price) || Number(raw.price);
-            get().toast("ok", "Lệnh đã khớp", `${incoming.sym} ${incoming.side === "buy" ? "Buy" : "Sell"} ${incoming.amt} @ ${fmt(avg, dpOf(incoming.sym))}`);
-          } else if (status === "EXPIRED" && raw.original_type !== "MARKET") {
-            get().toast("in", "Lệnh hết hạn", `${incoming.sym} · #${incoming.id}`);
-          }
+          announceOrder(msg, incoming.sym, status);
           syncSymbols();
           scheduleResync();
           void settlePending(incoming.id, status);
@@ -465,9 +477,24 @@ export const useStore = create<State>()(
       busy: {},
       toasts: [],
       pending: {},
-      toast: (type, title, msg) =>
+      notify: DEFAULT_NOTIFY,
+      setNotify: async (patch) => {
+        const next = { ...get().notify, ...patch };
+        if (patch.desktop) {
+          const perm = await requestDesktopPermission();
+          if (perm !== "granted") {
+            next.desktop = false;
+            get().toast("er", "Chưa bật được thông báo trình duyệt", perm === "unsupported" ? "Trình duyệt không hỗ trợ Notification." : "Bạn cần cho phép thông báo cho trang này trong cài đặt trình duyệt.");
+          }
+        }
+        writeNotify(next);
         set((s) => {
-          s.toasts.push({ id: ++toastId, type, title, msg });
+          s.notify = next;
+        });
+      },
+      toast: (type, title, msg, ms) =>
+        set((s) => {
+          s.toasts.push({ id: ++toastId, type, title, msg, ms });
           if (s.toasts.length > 5) s.toasts.shift();
         }),
       dismissToast: (id) =>
@@ -488,7 +515,7 @@ export const useStore = create<State>()(
         });
         const savedSym = ls.get("sym");
         if (savedSym) set({ sym: savedSym });
-        set({ pending: readPending() });
+        set({ pending: readPending(), notify: readNotify() });
         const ok = await api.restoreSession();
         set({ authed: ok });
         if (ok) await get().refreshAccounts();
@@ -840,13 +867,17 @@ export const useStore = create<State>()(
         const acct = needAcct();
         if (!acct) return false;
         const syms = Array.from(new Set(get().orders.map((o) => o.sym)));
+        const symOrders = get().orders.map((o) => [o.id, o.sym] as const);
+        symOrders.forEach(([id]) => localCancelled.add(id));
         const results: PromiseSettledResult<unknown>[] = [];
         const ok = await run("cancelall", "Hủy tất cả lệnh thất bại", async () => {
           results.push(...(await Promise.allSettled(syms.map((sy) => futuresApi.cancelAll(acct, sy)))));
         });
+        if (!ok) symOrders.forEach(([id]) => localCancelled.delete(id));
         if (!ok) return false;
         const bad = results.map((r, i) => ({ r, sym: syms[i] })).filter((x) => x.r.status === "rejected");
         const okSyms = new Set(syms.filter((_, i) => results[i].status === "fulfilled"));
+        symOrders.filter(([, sy]) => !okSyms.has(sy)).forEach(([id]) => localCancelled.delete(id));
         dropPending(Object.entries(get().pending).filter(([, p]) => p.acct === acct && okSyms.has(p.sym)).map(([k]) => k));
         bad.forEach((x) => get().fail(`Hủy lệnh ${x.sym} thất bại`, (x.r as PromiseRejectedResult).reason));
         if (bad.length < syms.length) get().toast("ok", "Đã hủy tất cả lệnh", `${syms.length - bad.length}/${syms.length} hợp đồng`);
@@ -856,7 +887,9 @@ export const useStore = create<State>()(
         const acct = needAcct();
         const o = get().orders.find((x) => x.id === oid);
         if (!acct || !o) return false;
+        localCancelled.add(oid); // the WS CANCELED event can beat the REST response
         const ok = await run("cancel:" + oid, "Hủy lệnh thất bại", () => futuresApi.cancelOrder(acct, oid, o.sym));
+        if (!ok) localCancelled.delete(oid);
         if (ok) {
           dropPending([pendingKey(acct, oid)]);
           get().toast("ok", "Đã hủy lệnh", `${o.sym} · #${oid}`);

@@ -1,14 +1,18 @@
 "use client";
 
-import { useState } from "react";
-import { Check, ChevronDown, Eye, EyeOff, Plus } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Bell, BellOff, Check, ChevronDown, Eye, EyeOff, Plus } from "lucide-react";
 import { useActiveAccount, useStore } from "@/store/useStore";
 import { acctMetrics, ratioCls } from "@/lib/calc";
 import { cn, fmt, sg } from "@/lib/utils";
+import { desktopPermission, NOTIFY_LABEL, playTone, showDesktop, type Notice, type NotifyKind } from "@/lib/notify";
 import type { WsState } from "@/lib/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Switch } from "@/components/ui/switch";
+
+const KINDS: NotifyKind[] = ["entry", "tp", "sl", "close", "liq", "reject", "cancel"];
 
 export const mask = (hide: boolean, v: string) => (hide ? "••••••" : v);
 
@@ -112,6 +116,60 @@ function WsStatus() {
   );
 }
 
+function NotifyMenu() {
+  const n = useStore((s) => s.notify);
+  const setNotify = useStore((s) => s.setNotify);
+  const [perm, setPerm] = useState<string>("default");
+  useEffect(() => setPerm(desktopPermission()), [n.desktop]);
+  const on = KINDS.some((k) => n[k]);
+  const test = () => {
+    const sample: Notice = { kind: "tp", tone: "ok", title: "Thử thông báo", body: "Thông báo khớp lệnh đang hoạt động.", key: "test:" + Date.now() };
+    useStore.getState().toast("ok", sample.title, sample.body);
+    if (n.sound) playTone("tp");
+    if (n.desktop) showDesktop(sample, true);
+  };
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="icon" size="icon" aria-label="Cài đặt thông báo khớp lệnh" data-od-id="notify-menu">
+          {on ? <Bell size={18} /> : <BellOff size={18} />}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-[300px] gap-2 rounded-[10px] p-3" data-od-id="notify-panel">
+        <b className="text-[13px]">Thông báo khớp lệnh</b>
+        <div className="flex flex-col gap-2">
+          {KINDS.map((k) => (
+            <label key={k} className="flex cursor-pointer items-center justify-between gap-3">
+              <span>{NOTIFY_LABEL[k]}</span>
+              <Switch checked={n[k]} onCheckedChange={(v) => void setNotify({ [k]: v })} data-od-id={`notify-${k}`} aria-label={NOTIFY_LABEL[k]} />
+            </label>
+          ))}
+          <label className="flex cursor-pointer items-center justify-between gap-3">
+            <span>Báo cả khớp một phần</span>
+            <Switch checked={n.partial} onCheckedChange={(v) => void setNotify({ partial: v })} data-od-id="notify-partial" aria-label="Khớp một phần" />
+          </label>
+        </div>
+        <div className="flex flex-col gap-2 border-t border-line pt-2">
+          <label className="flex cursor-pointer items-center justify-between gap-3">
+            <span>Âm báo</span>
+            <Switch checked={n.sound} onCheckedChange={(v) => void setNotify({ sound: v })} data-od-id="notify-sound" aria-label="Âm báo" />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between gap-3">
+            <span>Thông báo trình duyệt (tab nền)</span>
+            <Switch checked={n.desktop} onCheckedChange={(v) => void setNotify({ desktop: v })} data-od-id="notify-desktop" aria-label="Thông báo trình duyệt" />
+          </label>
+          {perm === "denied" && <span className="text-xs text-dn">Trình duyệt đang chặn thông báo cho trang này.</span>}
+          {perm === "unsupported" && <span className="text-xs text-mut">Trình duyệt không hỗ trợ Notification.</span>}
+        </div>
+        <p className="text-xs leading-snug text-mut">Chỉ nhận được khi tab ứng dụng còn mở và kết nối realtime đang hoạt động.</p>
+        <Button size="sm" variant="default" onClick={test} data-od-id="notify-test">
+          Gửi thông báo thử
+        </Button>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 export function Topbar() {
   const balance = useStore((s) => s.balance);
   const positions = useStore((s) => s.positions);
@@ -123,18 +181,21 @@ export function Topbar() {
     <header className="col-start-2 flex min-w-0 items-center gap-[18px] border-b border-line bg-panel px-4" data-od-id="topbar">
       <AccountSwitcher />
       <WsStatus />
-      <div className="ml-auto flex min-w-0 items-center gap-5 max-md:hidden" data-od-id="quick-metrics">
-        <Metric label="Margin Balance">{mask(hide, fmt(m.mb))}</Metric>
-        <Metric label="Available" hideSm>{mask(hide, fmt(m.av))}</Metric>
-        <Metric label="Unrealized PnL" hideSm>
-          <span className={m.up >= 0 ? "text-up" : "text-dn"}>{mask(hide, sg(m.up))}</span>
-        </Metric>
-        <Metric label="Margin Ratio">
-          <span className={ratioCls(m.ratio)}>{m.ratio.toFixed(2)}%</span>
-        </Metric>
-        <Button variant="icon" size="icon" onClick={toggleHide} aria-label="Ẩn/hiện số dư" data-od-id="toggle-balance">
-          {hide ? <EyeOff size={18} /> : <Eye size={18} />}
-        </Button>
+      <div className="ml-auto flex min-w-0 items-center gap-5">
+        <div className="flex min-w-0 items-center gap-5 max-md:hidden" data-od-id="quick-metrics">
+          <Metric label="Margin Balance">{mask(hide, fmt(m.mb))}</Metric>
+          <Metric label="Available" hideSm>{mask(hide, fmt(m.av))}</Metric>
+          <Metric label="Unrealized PnL" hideSm>
+            <span className={m.up >= 0 ? "text-up" : "text-dn"}>{mask(hide, sg(m.up))}</span>
+          </Metric>
+          <Metric label="Margin Ratio">
+            <span className={ratioCls(m.ratio)}>{m.ratio.toFixed(2)}%</span>
+          </Metric>
+          <Button variant="icon" size="icon" onClick={toggleHide} aria-label="Ẩn/hiện số dư" data-od-id="toggle-balance">
+            {hide ? <EyeOff size={18} /> : <Eye size={18} />}
+          </Button>
+        </div>
+        <NotifyMenu />
       </div>
     </header>
   );
