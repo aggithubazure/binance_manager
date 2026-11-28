@@ -70,6 +70,17 @@ cd android
 - Lệnh chờ: bấm **Sửa / TP-SL** để xem, sửa, đặt hoặc xóa (để trống) TP/SL chờ khớp. Lệnh reduce-only/đóng vị thế và Trailing Stop không hỗ trợ TP/SL kèm theo.
 - Vị thế đang mở: nút **TP/SL** hủy các lệnh `closePosition` cũ rồi đặt mới.
 
+## Thông báo khớp lệnh
+
+Cài đặt → **Thông báo khớp lệnh**. Thông báo Android (tiếng Việt) kèm symbol, hướng, giá khớp, khối lượng ≈ USDT, PnL đã chốt (TP/SL/đóng/thanh lý) và tên tài khoản; không chứa key/secret. Bấm vào thông báo mở tab **Vị thế**.
+
+- **Phân loại**: *Entry* (lệnh mở vị thế), *TP* (`TAKE_PROFIT[_MARKET]` khớp), *SL* (`STOP`/`STOP_MARKET`/`TRAILING_STOP_MARKET` khớp), *Khác* (đóng vị thế, thanh lý, ADL, margin call, lệnh bị hủy/hết hạn/từ chối). Khớp một phần được ghi rõ "(một phần)" và cập nhật tại chỗ khi khớp tiếp. Việc hủy/hết hạn các lệnh TP/SL do app thay thế hoặc do vị thế đã đóng bị bỏ qua để tránh nhiễu.
+- Bật/tắt riêng từng loại; mỗi loại có kênh thông báo với âm báo + kiểu rung riêng (đổi âm qua nút *Đổi âm báo từng loại*, tức cài đặt kênh của hệ thống). Có nút **Thử** từng loại.
+- **Chống trùng**: khử theo `tài khoản + orderId + khối lượng đã khớp lũy kế`.
+- **App đang mở**: chỉ hiện snackbar trong app + phát âm, không đẩy thông báo hệ thống (tránh trùng).
+- **Thông báo khớp lệnh nền** (tùy chọn): chạy Foreground Service (loại `specialUse`) giữ user data stream (listenKey, keepalive 30 phút, tự kết nối lại có backoff) cho mọi tài khoản đang bật, kèm một thông báo thường trực nhỏ. Cần cấp quyền thông báo (Android 13+) và nên **bỏ tối ưu pin** cho app (nút trong Cài đặt); một số hãng (Xiaomi, Oppo, Samsung...) còn cần bật "Tự khởi chạy"/khóa app. Tùy chọn *Tự chạy lại sau khi khởi động máy* dùng `BOOT_COMPLETED`. Khi dịch vụ chạy, TP/SL chờ khớp cũng được đặt ngay khi entry khớp dù app đóng.
+- Giới hạn: các lần khớp xảy ra lúc mất kết nối không được phát lại thành thông báo (chỉ đồng bộ lại TP/SL chờ); Android/hãng máy vẫn có thể dừng dịch vụ.
+
 ## Bảo mật
 
 - API key/secret được mã hóa bằng Android Keystore (AES-256-GCM, key không xuất được khỏi phần cứng/TEE nếu thiết bị hỗ trợ), chỉ lưu trên máy. Secret không bao giờ được log, không hiển thị lại; UI chỉ hiện key đã che (`vmPU...8k9L`).
@@ -101,3 +112,4 @@ Không có `keystore.properties` thì bản release không được ký.
 
 - Chưa chạy trên thiết bị thật / emulator có tăng tốc; chưa thử với Binance thật (Mainnet hoặc Testnet): các luồng đặt lệnh, WebSocket, Keystore và BiometricPrompt chỉ được kiểm tra bằng unit test JVM (HMAC với test vector công khai của Binance, làm tròn, TP/SL, dịch lỗi, chuẩn hóa WS, mã hóa key qua interface) và biên dịch/lint.
 - Giao diện chưa được kiểm tra trực quan trên màn hình thật.
+- Thông báo khớp lệnh chưa chạy trên thiết bị thật: chỉ logic phân loại/khử trùng/định dạng được unit test. Chưa kiểm chứng kênh/âm báo, quyền POST_NOTIFICATIONS, Foreground Service `specialUse`, tự chạy sau reboot, bỏ tối ưu pin, và các quy ước sự kiện Binance (thanh lý `autoclose-`, ADL `adl_autoclose`, hủy/hết hạn lệnh `closePosition`) dựa trên tài liệu.

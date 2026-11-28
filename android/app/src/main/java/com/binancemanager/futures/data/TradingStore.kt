@@ -24,6 +24,9 @@ import com.binancemanager.futures.domain.PlaceOrderResult
 import com.binancemanager.futures.domain.Position
 import com.binancemanager.futures.domain.TpSlRequest
 import com.binancemanager.futures.domain.TpSlSpec
+import com.binancemanager.futures.notify.AppVisibility
+import com.binancemanager.futures.notify.FillNotifier
+import com.binancemanager.futures.notify.NoticeAccount
 import com.binancemanager.futures.settings.AppSettings
 import com.binancemanager.futures.settings.SettingsRepository
 import com.binancemanager.futures.ws.AccountUpdate
@@ -70,6 +73,7 @@ class TradingStore(
     val ui: UiBus,
     private val authenticator: Authenticator,
     private val pendingTpSl: PendingTpSlStore = InMemoryPendingTpSlStore(),
+    private val notifier: FillNotifier? = null,
 ) {
     val settings: StateFlow<AppSettings> = settingsRepo.settings.stateIn(scope, SharingStarted.Eagerly, AppSettings())
 
@@ -117,13 +121,15 @@ class TradingStore(
         scheduleRefresh(0)
     }
 
-    /** Sockets are closed in the background (no foreground service); state is resynced on return. */
+    /** Sockets are closed in the background unless the monitor service keeps the user stream; state is resynced on return. */
     fun onBackground() {
         foreground = false
-        feed.stop()
+        // The monitor service shares the account's listenKey, so it must not be deleted while the service relies on it.
+        feed.stop(releaseListenKey = !settings.value.backgroundNotify)
     }
 
     private fun rebuild(account: Account?) {
+        AppVisibility.activeAccountId = account?.id
         val env = account?.env ?: Env.MAINNET
         var service: FuturesService? = null
         var client: BinanceClient? = null
@@ -244,12 +250,13 @@ class TradingStore(
                         else -> list
                     }
                 }
-                if (event.executionType == "TRADE" && o.status == "FILLED") {
-                    ui.info("Lệnh ${o.symbol} ${o.side} đã khớp.")
-                }
+                _session.value.account?.let { acc -> notifier?.onUserEvent(NoticeAccount(acc.id, acc.name, acc.env), event) }
             }
             is LeverageUpdate -> _positions.update { l -> l.map { if (it.symbol == event.symbol) it.copy(leverage = event.leverage) else it } }
-            is MarginCall -> ui.error("MARGIN CALL: ${event.symbols.joinToString()} sắp bị thanh lý!")
+            is MarginCall -> {
+                _session.value.account?.let { acc -> notifier?.onUserEvent(NoticeAccount(acc.id, acc.name, acc.env), event) }
+                    ?: ui.error("MARGIN CALL: ${event.symbols.joinToString()} sắp bị thanh lý!")
+            }
             is AccountUpdate -> Unit
         }
         scheduleRefresh()

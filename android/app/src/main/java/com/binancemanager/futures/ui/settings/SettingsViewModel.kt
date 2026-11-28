@@ -6,6 +6,8 @@ import com.binancemanager.futures.audit.AuditDao
 import com.binancemanager.futures.audit.AuditEntity
 import com.binancemanager.futures.data.Authenticator
 import com.binancemanager.futures.data.TradingStore
+import com.binancemanager.futures.notify.FillNotifier
+import com.binancemanager.futures.notify.NotifyCategory
 import com.binancemanager.futures.settings.AppSettings
 import com.binancemanager.futures.settings.SettingsRepository
 import kotlinx.coroutines.flow.SharingStarted
@@ -18,6 +20,7 @@ class SettingsViewModel(
     private val auditDao: AuditDao,
     private val authenticator: Authenticator,
     val store: TradingStore,
+    private val notifier: FillNotifier,
 ) : ViewModel() {
     val settings: StateFlow<AppSettings> = store.settings
     val audit: StateFlow<List<AuditEntity>> =
@@ -45,4 +48,8 @@ class SettingsViewModel(
     fun setSecureKeyScreen(v: Boolean) = viewModelScope.launch { repo.setSecureKeyScreen(v) }
     fun setConfirmOrders(v: Boolean) = viewModelScope.launch { repo.setConfirmOrders(v) }
     fun clearAudit() = viewModelScope.launch { auditDao.clear() }
+    fun setBackgroundNotify(v: Boolean) = viewModelScope.launch { repo.setBackgroundNotify(v) }
+    fun setBootStart(v: Boolean) = viewModelScope.launch { repo.setBootStart(v) }
+    fun setNotify(c: NotifyCategory, v: Boolean) = viewModelScope.launch { repo.setNotify(c, v) }
+    fun sendTestNotification(c: NotifyCategory) = notifier.sendTest(c)
 }

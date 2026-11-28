@@ -19,6 +19,12 @@ data class AppSettings(
     val confirmOrders: Boolean = true,
     val lastSymbol: String = "BTCUSDT",
     val interval: String = "15m",
+    val backgroundNotify: Boolean = false,
+    val bootStart: Boolean = true,
+    val notifyEntry: Boolean = true,
+    val notifyTp: Boolean = true,
+    val notifySl: Boolean = true,
+    val notifyOther: Boolean = true,
 )
 
 class SettingsRepository(private val context: Context) {
@@ -30,6 +36,12 @@ class SettingsRepository(private val context: Context) {
         val confirmOrders = booleanPreferencesKey("confirm_orders")
         val lastSymbol = stringPreferencesKey("last_symbol")
         val interval = stringPreferencesKey("interval")
+        val backgroundNotify = booleanPreferencesKey("bg_notify")
+        val bootStart = booleanPreferencesKey("boot_start")
+        val notifyEntry = booleanPreferencesKey("notify_entry")
+        val notifyTp = booleanPreferencesKey("notify_tp")
+        val notifySl = booleanPreferencesKey("notify_sl")
+        val notifyOther = booleanPreferencesKey("notify_other")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
@@ -42,6 +54,12 @@ class SettingsRepository(private val context: Context) {
             confirmOrders = p[K.confirmOrders] ?: d.confirmOrders,
             lastSymbol = p[K.lastSymbol] ?: d.lastSymbol,
             interval = p[K.interval] ?: d.interval,
+            backgroundNotify = p[K.backgroundNotify] ?: d.backgroundNotify,
+            bootStart = p[K.bootStart] ?: d.bootStart,
+            notifyEntry = p[K.notifyEntry] ?: d.notifyEntry,
+            notifyTp = p[K.notifyTp] ?: d.notifyTp,
+            notifySl = p[K.notifySl] ?: d.notifySl,
+            notifyOther = p[K.notifyOther] ?: d.notifyOther,
         )
     }
 
@@ -56,4 +74,14 @@ class SettingsRepository(private val context: Context) {
     suspend fun setConfirmOrders(v: Boolean) = edit { it[K.confirmOrders] = v }
     suspend fun setLastSymbol(v: String) = edit { it[K.lastSymbol] = v }
     suspend fun setInterval(v: String) = edit { it[K.interval] = v }
+    suspend fun setBackgroundNotify(v: Boolean) = edit { it[K.backgroundNotify] = v }
+    suspend fun setBootStart(v: Boolean) = edit { it[K.bootStart] = v }
+    suspend fun setNotify(category: com.binancemanager.futures.notify.NotifyCategory, v: Boolean) = edit {
+        when (category) {
+            com.binancemanager.futures.notify.NotifyCategory.ENTRY -> it[K.notifyEntry] = v
+            com.binancemanager.futures.notify.NotifyCategory.TP -> it[K.notifyTp] = v
+            com.binancemanager.futures.notify.NotifyCategory.SL -> it[K.notifySl] = v
+            com.binancemanager.futures.notify.NotifyCategory.OTHER -> it[K.notifyOther] = v
+        }
+    }
 }

@@ -21,6 +21,9 @@ import com.binancemanager.futures.data.KeyManager
 import com.binancemanager.futures.data.TradingStore
 import com.binancemanager.futures.data.UiBus
 import com.binancemanager.futures.domain.PendingTpSlStore
+import com.binancemanager.futures.notify.BackgroundMonitor
+import com.binancemanager.futures.notify.FillNotifier
+import com.binancemanager.futures.settings.AppSettings
 import com.binancemanager.futures.settings.SettingsRepository
 import com.binancemanager.futures.ui.dashboard.DashboardViewModel
 import com.binancemanager.futures.ui.keys.KeysViewModel
@@ -33,9 +36,13 @@ import com.binancemanager.futures.ws.SocketConnector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import okhttp3.OkHttpClient
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModel
+import org.koin.core.qualifier.named
 import org.koin.dsl.module
 
 val appModule = module {
@@ -65,11 +72,19 @@ val appModule = module {
     single { LiveFeed(get(), get()) }
     single { KeyManager(get(), get(), get(), get(), get()) }
     single<PendingTpSlStore> { FilePendingTpSlStore(androidContext().filesDir) }
-    single { TradingStore(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single<StateFlow<AppSettings>>(named("settingsState")) {
+        get<SettingsRepository>().settings.stateIn(get<CoroutineScope>(), SharingStarted.Eagerly, AppSettings())
+    }
+    single {
+        val state = get<StateFlow<AppSettings>>(named("settingsState"))
+        FillNotifier(androidContext(), { state.value }, get())
+    }
+    single { BackgroundMonitor(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { TradingStore(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
 
     viewModel { TerminalViewModel(get(), get()) }
     viewModel { PositionsViewModel(get()) }
     viewModel { DashboardViewModel(get()) }
     viewModel { KeysViewModel(get(), get(), get()) }
-    viewModel { SettingsViewModel(get(), get(), get(), get()) }
+    viewModel { SettingsViewModel(get(), get(), get(), get(), get()) }
 }

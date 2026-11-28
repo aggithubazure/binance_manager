@@ -343,14 +343,14 @@ class LiveFeed(
         }
     }
 
-    fun stop() {
+    fun stop(releaseListenKey: Boolean = true) {
         marketJob?.cancel()
         userJob?.cancel()
         marketJob = null
         userJob = null
         val us = userStream
         userStream = null
-        if (us != null) scope.launch { us.closeListenKey() }
+        if (us != null && releaseListenKey) scope.launch { us.closeListenKey() }
         _state.value = ConnState.DISCONNECTED
     }
 

@@ -1,5 +1,6 @@
 package com.binancemanager.futures
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
@@ -57,6 +58,7 @@ import com.binancemanager.futures.data.Authenticator
 import com.binancemanager.futures.data.KeyManager
 import com.binancemanager.futures.data.TradingStore
 import com.binancemanager.futures.data.UiBus
+import com.binancemanager.futures.notify.FillNotifier
 import com.binancemanager.futures.ui.common.Badge
 import com.binancemanager.futures.ui.dashboard.DashboardScreen
 import com.binancemanager.futures.ui.keys.KeysScreen
@@ -89,15 +91,19 @@ class MainActivity : FragmentActivity() {
 
     // Locked at cold start; AppRoot opens immediately when the app lock is disabled.
     private val locked = mutableStateOf(true)
+    private val requestedTab = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         authenticator.attach(this)
+        requestedTab.value = intent?.getStringExtra(FillNotifier.EXTRA_TAB)
         setContent {
             BinanceTheme {
                 AppRoot(
                     locked = locked.value,
                     onUnlocked = { locked.value = false },
+                    requestedTab = requestedTab.value,
+                    onTabConsumed = { requestedTab.value = null },
                     setSecure = { secure ->
                         if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -105,6 +111,12 @@ class MainActivity : FragmentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(FillNotifier.EXTRA_TAB)?.let { requestedTab.value = it }
     }
 
     override fun onStop() {
@@ -119,7 +131,13 @@ class MainActivity : FragmentActivity() {
 }
 
 @Composable
-private fun AppRoot(locked: Boolean, onUnlocked: () -> Unit, setSecure: (Boolean) -> Unit) {
+private fun AppRoot(
+    locked: Boolean,
+    onUnlocked: () -> Unit,
+    requestedTab: String?,
+    onTabConsumed: () -> Unit,
+    setSecure: (Boolean) -> Unit,
+) {
     val store: TradingStore = koinInject()
     val authenticator: Authenticator = koinInject()
     val settings by store.settings.collectAsState()
@@ -127,6 +145,10 @@ private fun AppRoot(locked: Boolean, onUnlocked: () -> Unit, setSecure: (Boolean
     val currentTab = Tab.entries[tab]
     val showLock = locked && settings.appLock
 
+    LaunchedEffect(requestedTab) {
+        Tab.entries.firstOrNull { it.name == requestedTab }?.let { tab = it.ordinal }
+        if (requestedTab != null) onTabConsumed()
+    }
     LaunchedEffect(locked, settings.appLock) {
         if (locked && !settings.appLock) onUnlocked()
     }

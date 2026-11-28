@@ -61,6 +61,7 @@ fun SettingsScreen(vm: SettingsViewModel = koinViewModel()) {
             Text("Giao dịch", fontWeight = FontWeight.Bold, color = Gold)
             ToggleRow("Xác nhận trước khi đặt lệnh", "Luôn bật khi dùng Mainnet.", s.confirmOrders, vm::setConfirmOrders)
         }
+        NotificationSection(vm, s)
         SectionCard {
             Text("Nhật ký (Audit log)", fontWeight = FontWeight.Bold, color = Gold)
             Text("Lịch sử đặt lệnh, sửa TP/SL, đóng, hủy, thêm/xóa key. Chỉ lưu trên máy, không chứa secret.", color = TextDim, fontSize = 13.sp)
@@ -79,7 +80,7 @@ fun SettingsScreen(vm: SettingsViewModel = koinViewModel()) {
 }
 
 @Composable
-private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 14.sp)
