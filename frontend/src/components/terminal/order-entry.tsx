@@ -213,9 +213,11 @@ export function OrderEntry() {
       </div>
 
       <div className="flex flex-col gap-2 rounded-lg border border-dashed border-line p-2.5" data-od-id="tpsl-box">
-        <Checkbox label="TP/SL" checked={f.tpsl} onCheckedChange={(c) => set({ tpsl: c === true })} />
-        {f.tpsl && (
+        <Checkbox label="TP/SL" checked={f.tpsl && !f.reduce} disabled={f.reduce} onCheckedChange={(c) => set({ tpsl: c === true })} />
+        {f.reduce && <span className="text-[11.5px] text-mut">TP/SL không dùng được cùng Reduce-Only (lệnh chỉ để đóng vị thế).</span>}
+        {f.tpsl && !f.reduce && (
           <>
+            {f.type !== "Market" && <span className="text-[11.5px] text-mut">Binance chỉ nhận TP/SL khi đã có vị thế: TP/SL được tự gửi ngay khi lệnh này khớp (giữ trang mở).</span>}
             <div className="flex justify-between gap-2">
               <Seg value={f.tpMode} onChange={(v) => set({ tpMode: v, tp: "", sl: "" })} options={[{ value: "price", label: "Giá" }, { value: "roi", label: "% ROI" }]} />
               <Seg value={f.trig} onChange={(v) => set({ trig: v })} options={[{ value: "Mark", label: "Mark" }, { value: "Last", label: "Last" }]} />
@@ -242,7 +244,7 @@ export function OrderEntry() {
         )}
       </div>
 
-      <Checkbox label="Reduce-Only" checked={f.reduce} onCheckedChange={(c) => set({ reduce: c === true })} />
+      <Checkbox label="Reduce-Only" checked={f.reduce} onCheckedChange={(c) => set(c === true ? { reduce: true, tpsl: false } : { reduce: false })} />
 
       <div className="flex flex-col gap-[5px] border-t border-line py-2 text-xs">
         <Row k="Cost (Ký quỹ)"><b className="num">{fmt(cost)} USDT</b></Row>

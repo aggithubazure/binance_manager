@@ -6,6 +6,7 @@ import { FuturesSocket, type WsMessage } from "@/lib/ws";
 import { fromApiPosition, fromRestOrder, fromWsOrder, mergeAccountPosition, ORDER_DONE } from "@/lib/normalize";
 import type { Marks } from "@/lib/calc";
 import { dstr, fmt, num } from "@/lib/utils";
+import { checkTpSl, pendingKey, PENDING_MIN_AGE_MS, readPending, roiToPrice, writePending } from "@/lib/tpsl";
 import type {
   ApiAccount,
   ApiPosition,
@@ -13,6 +14,7 @@ import type {
   MarginMode,
   MarketTicker,
   Order,
+  PendingTpSl,
   Position,
   SymbolRules,
   ToastItem,
@@ -90,6 +92,7 @@ interface State {
   ping: number;
   busy: Record<string, boolean>;
   toasts: ToastItem[];
+  pending: Record<string, PendingTpSl>;
 
   toast: (type: ToastItem["type"], title: string, msg?: string) => void;
   dismissToast: (id: number) => void;
@@ -124,6 +127,7 @@ interface State {
   cancelAll: () => Promise<boolean>;
   cancelOrder: (id: number) => Promise<boolean>;
   modifyOrder: (id: number, price: number, amt: number) => Promise<boolean>;
+  setPending: (orderId: number, tp: number, sl: number, workingType: PendingTpSl["workingType"], ctx?: Pick<PendingTpSl, "sym" | "side" | "positionSide">) => void;
   adjustMargin: (id: string, v: number, add: boolean) => Promise<boolean>;
 
   saveKey: (id: string | null, f: KeyForm & { rotate: boolean }) => Promise<boolean>;
@@ -214,6 +218,49 @@ export const useStore = create<State>()(
       }, 900);
     };
 
+    const dropPending = (keys: string[]) => {
+      if (!keys.some((k) => get().pending[k])) return;
+      set((s) => {
+        for (const k of keys) delete s.pending[k];
+      });
+      writePending(get().pending);
+    };
+
+    /** Places the held TP/SL (closePosition conditionals) once the entry order fills; drops it if the order dies. */
+    const settlePending = async (orderId: number, status: string) => {
+      const acct = get().acct;
+      if (!acct) return;
+      const key = pendingKey(acct, orderId);
+      const pd = get().pending[key];
+      if (!pd) return;
+      if (["CANCELED", "EXPIRED", "REJECTED", "EXPIRED_IN_MATCH"].includes(status)) return dropPending([key]);
+      if (status !== "FILLED" && status !== "PARTIALLY_FILLED") return;
+      dropPending([key]);
+      const dp = dpOf(pd.sym);
+      try {
+        await futuresApi.setTpSl(pd.acct, {
+          symbol: pd.sym,
+          position_side: pd.positionSide === "BOTH" ? undefined : pd.positionSide,
+          take_profit: pd.tp ? { stop_price: dstr(pd.tp), working_type: pd.workingType } : undefined,
+          stop_loss: pd.sl ? { stop_price: dstr(pd.sl), working_type: pd.workingType } : undefined,
+        });
+        get().toast("ok", "Đã đặt TP/SL cho lệnh vừa khớp", `${pd.sym}: TP ${pd.tp ? fmt(pd.tp, dp) : "—"} · SL ${pd.sl ? fmt(pd.sl, dp) : "—"}`);
+        scheduleResync();
+      } catch (e) {
+        get().fail(`Lệnh #${orderId} đã khớp nhưng đặt TP/SL thất bại`, e);
+      }
+    };
+
+    /** Forgets held TP/SL whose order is gone from the exchange without us seeing the fill (e.g. WS was down). */
+    const prunePending = (openIds: Set<number>) => {
+      const acct = get().acct;
+      const now = Date.now();
+      const stale = Object.entries(get().pending).filter(([, p]) => p.acct === acct && !openIds.has(p.orderId) && now - p.at > PENDING_MIN_AGE_MS);
+      if (!stale.length) return;
+      dropPending(stale.map(([k]) => k));
+      get().toast("in", "TP/SL chờ khớp đã bị bỏ", `${stale.map(([, p]) => `${p.sym} #${p.orderId}`).join(", ")} không còn trên sàn — hãy kiểm tra vị thế và đặt TP/SL nếu cần.`);
+    };
+
     const stopSocket = () => {
       socket?.stop();
       socket = null;
@@ -259,6 +306,7 @@ export const useStore = create<State>()(
           });
           learnSymbolSettings(positions);
           syncSymbols();
+          prunePending(new Set(orders.map((o) => o.id)));
           void loadSymbolConfig(get().sym);
           break;
         }
@@ -313,6 +361,7 @@ export const useStore = create<State>()(
           }
           syncSymbols();
           scheduleResync();
+          void settlePending(incoming.id, status);
           break;
         }
         case "leverage_update": {
@@ -415,7 +464,7 @@ export const useStore = create<State>()(
       ...EMPTY_ACCOUNT_DATA,
       busy: {},
       toasts: [],
-
+      pending: {},
       toast: (type, title, msg) =>
         set((s) => {
           s.toasts.push({ id: ++toastId, type, title, msg });
@@ -439,6 +488,7 @@ export const useStore = create<State>()(
         });
         const savedSym = ls.get("sym");
         if (savedSym) set({ sym: savedSym });
+        set({ pending: readPending() });
         const ok = await api.restoreSession();
         set({ authed: ok });
         if (ok) await get().refreshAccounts();
@@ -632,21 +682,27 @@ export const useStore = create<State>()(
           body.position_side = form.reduce ? (side === "buy" ? "SHORT" : "LONG") : side === "buy" ? "LONG" : "SHORT";
         } else if (form.reduce) body.reduce_only = true;
 
+        let tpP = 0;
+        let slP = 0;
         if (form.tpsl && !form.reduce) {
+          const isLong = dd > 0;
           const tp = num(form.tp);
           const sl = num(form.sl);
-          const tpP = tp ? (form.tpMode === "price" ? tp : price * (1 + (dd * tp) / 100 / lev)) : 0;
-          const slP = sl ? (form.tpMode === "price" ? sl : price * (1 - (dd * Math.abs(sl)) / 100 / lev)) : 0;
-          if (tpP && (dd > 0 ? tpP <= price : tpP >= price)) {
-            s.toast("er", "TP không hợp lệ", `Giá TP phải ${dd > 0 ? "cao" : "thấp"} hơn giá vào lệnh.`);
+          // same reference the backend validates against: order price, else trigger / activation, else the market price
+          const ref = type === "LIMIT" || type === "STOP" ? num(form.price) : type === "STOP_MARKET" ? num(form.stop) : type === "TRAILING_STOP_MARKET" ? num(form.activation) || price : price;
+          tpP = tp ? (form.tpMode === "price" ? tp : roiToPrice("tp", isLong, ref, tp, lev)) : 0;
+          slP = sl ? (form.tpMode === "price" ? sl : roiToPrice("sl", isLong, ref, sl, lev)) : 0;
+          const issue = checkTpSl(isLong, tpP, slP, ref, type === "MARKET" ? "giá hiện tại" : "giá vào lệnh");
+          if (issue) {
+            s.toast("er", issue.title, issue.msg);
             return false;
           }
-          if (slP && (dd > 0 ? slP >= price : slP <= price)) {
-            s.toast("er", "SL không hợp lệ", `Giá SL phải ${dd > 0 ? "thấp" : "cao"} hơn giá vào lệnh.`);
-            return false;
+          // The backend can only attach TP/SL (closePosition conditionals) to entry orders; conditional/trailing entries
+          // and anything Binance refuses before the position exists are held here and placed when the entry fills.
+          if (type === "MARKET" || type === "LIMIT" || type === "STOP") {
+            if (tpP) body.take_profit = { stop_price: tpP.toFixed(dp), working_type: working };
+            if (slP) body.stop_loss = { stop_price: slP.toFixed(dp), working_type: working };
           }
-          if (tpP) body.take_profit = { stop_price: tpP.toFixed(dp), working_type: working };
-          if (slP) body.stop_loss = { stop_price: slP.toFixed(dp), working_type: working };
         }
 
         let res: Awaited<ReturnType<typeof futuresApi.placeOrder>> | undefined;
@@ -656,11 +712,45 @@ export const useStore = create<State>()(
         if (!ok || !res) return false;
         const qty = res.normalized?.quantity ?? dstr(coin, 8);
         get().toast("ok", type === "MARKET" ? "Market order đã gửi" : "Đặt lệnh thành công", `${form.type} ${side === "buy" ? "Buy" : "Sell"} ${qty} ${baseOf(sym)}`);
-        if (res.take_profit_error) get().toast("er", errTitle("Đặt TP thất bại", { code: null, ...res.take_profit_error }), res.take_profit_error.detail ?? "");
-        if (res.stop_loss_error) get().toast("er", errTitle("Đặt SL thất bại", { code: null, ...res.stop_loss_error }), res.stop_loss_error.detail ?? "");
+
+        const orderId = Number(res.order?.orderId);
+        const entryFilled = String(res.order?.status) === "FILLED";
+        const tpErr = res.take_profit_error;
+        const slErr = res.stop_loss_error;
+        const direct = !!body.take_profit || !!body.stop_loss;
+        const hold = { tp: 0, sl: 0 };
+        const canHold = type !== "MARKET" && !entryFilled;
+        if (tpP && (!direct || (tpErr && canHold))) hold.tp = tpP;
+        if (slP && (!direct || (slErr && canHold))) hold.sl = slP;
+        for (const [label, err, held] of [["TP", tpErr, hold.tp], ["SL", slErr, hold.sl]] as const) {
+          if (err && !held) get().toast("er", errTitle(`Đặt ${label} thất bại`, { code: null, ...err }), err.detail ?? err.message ?? "");
+        }
+        if ((hold.tp || hold.sl) && orderId) {
+          get().setPending(orderId, hold.tp, hold.sl, working, { sym, side, positionSide: (body.position_side as PendingTpSl["positionSide"] | undefined) ?? "BOTH" });
+          const why = [tpErr, slErr].find(Boolean);
+          get().toast(
+            "in",
+            "TP/SL sẽ đặt khi lệnh khớp",
+            `Binance không nhận TP/SL khi chưa có vị thế${why ? ` (${why.detail ?? why.message ?? ""})` : ""}. Hệ thống tự gửi TP/SL ngay khi lệnh khớp — hãy giữ trang này mở.`,
+          );
+        }
         set((st) => void (st.tab = type === "MARKET" ? "positions" : "orders"));
         if (get().wsState !== "live") void get().loadRest();
         return true;
+      },
+
+      setPending: (orderId, tp, sl, workingType, ctx) => {
+        const acct = get().acct;
+        const o = get().orders.find((x) => x.id === orderId);
+        const prior = acct ? get().pending[pendingKey(acct, orderId)] : undefined;
+        const ref = ctx ?? o ?? (prior ? { sym: prior.sym, side: prior.side, positionSide: prior.positionSide } : undefined);
+        if (!acct || !ref) return;
+        const key = pendingKey(acct, orderId);
+        if (!tp && !sl) return dropPending([key]);
+        set((s) => {
+          s.pending[key] = { acct, orderId, sym: ref.sym, side: ref.side, positionSide: ref.positionSide, tp, sl, workingType, at: prior?.at ?? Date.now() };
+        });
+        writePending(get().pending);
       },
 
       editTpSl: async (id, tp, sl) => {
@@ -756,6 +846,8 @@ export const useStore = create<State>()(
         });
         if (!ok) return false;
         const bad = results.map((r, i) => ({ r, sym: syms[i] })).filter((x) => x.r.status === "rejected");
+        const okSyms = new Set(syms.filter((_, i) => results[i].status === "fulfilled"));
+        dropPending(Object.entries(get().pending).filter(([, p]) => p.acct === acct && okSyms.has(p.sym)).map(([k]) => k));
         bad.forEach((x) => get().fail(`Hủy lệnh ${x.sym} thất bại`, (x.r as PromiseRejectedResult).reason));
         if (bad.length < syms.length) get().toast("ok", "Đã hủy tất cả lệnh", `${syms.length - bad.length}/${syms.length} hợp đồng`);
         return bad.length === 0;
@@ -765,7 +857,10 @@ export const useStore = create<State>()(
         const o = get().orders.find((x) => x.id === oid);
         if (!acct || !o) return false;
         const ok = await run("cancel:" + oid, "Hủy lệnh thất bại", () => futuresApi.cancelOrder(acct, oid, o.sym));
-        if (ok) get().toast("ok", "Đã hủy lệnh", `${o.sym} · #${oid}`);
+        if (ok) {
+          dropPending([pendingKey(acct, oid)]);
+          get().toast("ok", "Đã hủy lệnh", `${o.sym} · #${oid}`);
+        }
         return ok;
       },
       modifyOrder: async (oid, price, amt) => {

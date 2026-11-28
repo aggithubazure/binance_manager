@@ -7,6 +7,7 @@ import { condRows, dir, initMargin, markOf, orderRefPrice, orderTrig, pnl, roi }
 import type { Order } from "@/lib/types";
 import { clr, cn, fmt, sg, tsFmt } from "@/lib/utils";
 import { ORDER_LABEL } from "@/lib/normalize";
+import { pendingKey } from "@/lib/tpsl";
 import { SymCell } from "./sym-cell";
 import { Badge } from "@/components/ui/badge";
 import { Button, LinkBtn } from "@/components/ui/button";
@@ -114,6 +115,8 @@ function OrdersTable({ onModify }: { onModify: (id: number) => void }) {
   const busy = useStore((s) => s.busy);
   const cancelOrder = useStore((s) => s.cancelOrder);
   const marks = useStore((s) => s.marks);
+  const pending = useStore((s) => s.pending);
+  const acct = useStore((s) => s.acct);
   const dp = useDp();
   const base = useBase();
   const ref = (o: Order) => orderRefPrice(o, marks[o.sym]?.mark ?? 0);
@@ -154,10 +157,21 @@ function OrdersTable({ onModify }: { onModify: (id: number) => void }) {
               )}
             </td>
             <td className="num text-mut">{orderTrig(o, dp(o.sym))}</td>
-            <td>{(o.reduce || o.closePosition) && <Badge tone="warn">{o.closePosition ? "Close" : "Reduce-Only"}</Badge>}</td>
+            <td>
+              {(o.reduce || o.closePosition) && <Badge tone="warn">{o.closePosition ? "Close" : "Reduce-Only"}</Badge>}
+              {acct && pending[pendingKey(acct, o.id)] && (
+                <span
+                  className="ml-1 inline-block"
+                  title={`TP/SL sẽ tự đặt khi lệnh khớp: TP ${pending[pendingKey(acct, o.id)].tp || "—"} · SL ${pending[pendingKey(acct, o.id)].sl || "—"}`}
+                  data-od-id={`pending-tpsl-${o.id}`}
+                >
+                  <Badge tone="up">TP/SL chờ</Badge>
+                </span>
+              )}
+            </td>
             <td>
               <div className="flex justify-end gap-0.5">
-                {o.type === "LIMIT" && <LinkBtn onClick={() => onModify(o.id)}>Modify</LinkBtn>}
+                {(o.type === "LIMIT" || (!o.reduce && !o.closePosition)) && <LinkBtn onClick={() => onModify(o.id)}>Modify</LinkBtn>}
                 <LinkBtn tone="dn" disabled={!!busy["cancel:" + o.id]} onClick={() => void cancelOrder(o.id)}>Cancel</LinkBtn>
               </div>
             </td>

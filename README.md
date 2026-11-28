@@ -114,6 +114,12 @@ Exchange rules (`/api/exchange-info`, JWT): `GET ?testnet=&trading_only=`, `GET 
 - Network failures → `502` / `504` (timeout). `-1021` (clock skew) triggers a time resync and one transparent retry.
 - Requests go through one shared pooled `httpx.AsyncClient` (`BINANCE_MAX_CONNECTIONS`), signed with HMAC-SHA256 (`BINANCE_RECV_WINDOW_MS`).
 
+### TP/SL behaviour
+
+- `POST /orders` with `take_profit` / `stop_loss` places the entry, then closePosition conditionals. A failed leg does **not** fail the entry: it comes back as `take_profit_error` / `stop_loss_error` = `{code, message, detail}` (`detail` == `message`, so clients can read `detail` like every other error).
+- Binance only accepts closePosition TP/SL once a position exists, and TP/SL cannot be attached to a resting order. The web terminal therefore keeps TP/SL for unfilled entries (Limit/Stop with a rejected leg, Stop Market, Trailing) in `localStorage` (`term.pendingTpsl`, shown as a "TP/SL chờ" chip on the order) and sends `POST /positions/tpsl` when the WS reports the order filled. It only works while a tab is open; entries whose order vanished without a fill are dropped with a notice. The same box is editable from *Modify Order*.
+- TP/SL is not available together with Reduce-Only, and the backend rejects it for Stop Market / Take-Profit-Market / Trailing entries (`422`).
+
 ## WebSocket hub (phase 3)
 
 `ws://<host>/ws/futures/{account_id}` — realtime Mark Price + Funding Rate (shared market stream) and the account's user data stream (balances, positions, orders), fanned out to every connected frontend.

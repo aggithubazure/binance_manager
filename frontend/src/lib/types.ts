@@ -146,8 +146,21 @@ export interface PlaceOrderResult {
   normalized: Record<string, string | null>;
   take_profit?: Record<string, unknown> | null;
   stop_loss?: Record<string, unknown> | null;
-  take_profit_error?: { detail?: string; code?: number | string | null } | null;
-  stop_loss_error?: { detail?: string; code?: number | string | null } | null;
+  take_profit_error?: { detail?: string; message?: string; code?: number | string | null } | null;
+  stop_loss_error?: { detail?: string; message?: string; code?: number | string | null } | null;
+}
+
+/** TP/SL waiting for an entry order to fill; placed as closePosition conditionals once the fill arrives. */
+export interface PendingTpSl {
+  acct: string;
+  orderId: number;
+  sym: string;
+  side: "buy" | "sell";
+  positionSide: PositionSide;
+  tp: number; // 0 = none
+  sl: number;
+  workingType: "MARK_PRICE" | "CONTRACT_PRICE";
+  at: number; // creation time (ms)
 }
 
 /* ---------- UI models ---------- */

@@ -38,7 +38,12 @@ export function TpSlDialog({ id, onClose }: { id: string; onClose: () => void })
 
   const est = (v: number) => (v ? `${sg(pnlOf(v))} USDT (${sg(margin ? (pnlOf(v) / margin) * 100 : 0)}%)` : "—");
   const onPrice = (set: typeof setTp) => (v: string) => set({ price: v, roi: num(v) ? roiOf(num(v)) : "" });
-  const onRoi = (set: typeof setTp) => (v: string) => set({ roi: v, price: v ? priceOf(num(v)) : "" });
+  // A TP is always a gain and an SL always a loss, whatever sign is typed in the ROI box
+  const onRoi = (set: typeof setTp, kind: "tp" | "sl") => (v: string) => {
+    const digits = v.replace(/^[-+−]+/, "");
+    const r = !digits ? v : kind === "sl" ? `-${digits}` : digits;
+    set({ roi: r, price: num(digits) ? priceOf(kind === "sl" ? -num(digits) : num(digits)) : "" });
+  };
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -59,7 +64,7 @@ export function TpSlDialog({ id, onClose }: { id: string; onClose: () => void })
             <span className="mb-1.5 block text-xs font-medium text-up">Take Profit</span>
             <div className="grid grid-cols-2 gap-2.5">
               <Field label="Giá" inputMode="decimal" value={tp.price} onChange={(e) => onPrice(setTp)(e.target.value)} autoFocus />
-              <Field label="ROI" suffix="%" inputMode="decimal" value={tpROI} onChange={(e) => onRoi(setTp)(e.target.value)} />
+              <Field label="ROI" suffix="%" inputMode="decimal" value={tpROI} onChange={(e) => onRoi(setTp, "tp")(e.target.value)} />
             </div>
             <div className="mt-1.5 flex justify-between text-[11.5px] text-mut"><span>Lãi dự kiến</span><b className="num text-up">{est(tpV)}</b></div>
           </div>
@@ -67,7 +72,7 @@ export function TpSlDialog({ id, onClose }: { id: string; onClose: () => void })
             <span className="mb-1.5 block text-xs font-medium text-dn">Stop Loss</span>
             <div className="grid grid-cols-2 gap-2.5">
               <Field label="Giá" inputMode="decimal" value={sl.price} onChange={(e) => onPrice(setSl)(e.target.value)} />
-              <Field label="ROI" suffix="%" inputMode="decimal" value={slROI} onChange={(e) => onRoi(setSl)(e.target.value)} />
+              <Field label="ROI" suffix="%" inputMode="decimal" value={slROI} onChange={(e) => onRoi(setSl, "sl")(e.target.value)} />
             </div>
             <div className="mt-1.5 flex justify-between text-[11.5px] text-mut"><span>Lỗ dự kiến</span><b className="num text-dn">{est(slV)}</b></div>
           </div>

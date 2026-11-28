@@ -553,6 +553,7 @@ async def test_attached_leg_failure_does_not_fail_main_order(client, auth_header
     assert body["order"]["orderId"] and body["take_profit"]["orderId"]
     assert body["stop_loss"] is None and body["stop_loss_error"]["code"] == -2021
     assert "kích hoạt" in body["stop_loss_error"]["message"]
+    assert body["stop_loss_error"]["detail"] == body["stop_loss_error"]["message"]  # frontend toast reads `detail`
     failed = [r for r in await audits(app, "ORDER_CREATE") if r.status == "failed"]
     assert len(failed) == 1
 

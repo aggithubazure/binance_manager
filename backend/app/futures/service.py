@@ -494,7 +494,8 @@ class FuturesService:
                 setattr(result, kind, placed)
             except BinanceError as exc:
                 code = exc.code if isinstance(exc, BinanceAPIError) else None
-                setattr(result, f"{kind}_error", {"code": code, "message": exc.user_message})
+                msg = exc.user_message
+                setattr(result, f"{kind}_error", {"code": code, "message": msg, "detail": msg})
         return result
 
     async def _place_close_conditional(
