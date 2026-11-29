@@ -206,6 +206,7 @@ private fun LockScreen(authenticator: Authenticator, onUnlocked: () -> Unit) {
 @Composable
 private fun Shell(currentTab: Tab, onTab: (Tab) -> Unit) {
     val ui: UiBus = koinInject()
+    val symbolNav: com.binancemanager.futures.data.SymbolNav = koinInject()
     val store: TradingStore = koinInject()
     val keyManager: KeyManager = koinInject()
     val accountRepo: AccountRepository = koinInject()
@@ -284,7 +285,10 @@ private fun Shell(currentTab: Tab, onTab: (Tab) -> Unit) {
         Column(Modifier.padding(pad).fillMaxSize()) {
             when (currentTab) {
                 Tab.TERMINAL -> TerminalScreen()
-                Tab.POSITIONS -> PositionsScreen()
+                Tab.POSITIONS -> PositionsScreen(onOpenChart = { symbol ->
+                    symbolNav.request(symbol)
+                    onTab(Tab.TERMINAL)
+                })
                 Tab.DASHBOARD -> DashboardScreen()
                 Tab.KEYS -> KeysScreen()
                 Tab.SETTINGS -> SettingsScreen()

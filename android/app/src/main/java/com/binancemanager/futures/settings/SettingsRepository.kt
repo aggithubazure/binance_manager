@@ -6,6 +6,9 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.binancemanager.futures.domain.decodeRecent
+import com.binancemanager.futures.domain.encodeRecent
+import com.binancemanager.futures.domain.pushRecent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -19,6 +22,7 @@ data class AppSettings(
     val confirmOrders: Boolean = true,
     val lastSymbol: String = "BTCUSDT",
     val interval: String = "15m",
+    val recentSymbols: List<String> = emptyList(),
     val backgroundNotify: Boolean = false,
     val bootStart: Boolean = true,
     val notifyEntry: Boolean = true,
@@ -36,6 +40,7 @@ class SettingsRepository(private val context: Context) {
         val confirmOrders = booleanPreferencesKey("confirm_orders")
         val lastSymbol = stringPreferencesKey("last_symbol")
         val interval = stringPreferencesKey("interval")
+        val recentSymbols = stringPreferencesKey("recent_symbols")
         val backgroundNotify = booleanPreferencesKey("bg_notify")
         val bootStart = booleanPreferencesKey("boot_start")
         val notifyEntry = booleanPreferencesKey("notify_entry")
@@ -54,6 +59,7 @@ class SettingsRepository(private val context: Context) {
             confirmOrders = p[K.confirmOrders] ?: d.confirmOrders,
             lastSymbol = p[K.lastSymbol] ?: d.lastSymbol,
             interval = p[K.interval] ?: d.interval,
+            recentSymbols = decodeRecent(p[K.recentSymbols]),
             backgroundNotify = p[K.backgroundNotify] ?: d.backgroundNotify,
             bootStart = p[K.bootStart] ?: d.bootStart,
             notifyEntry = p[K.notifyEntry] ?: d.notifyEntry,
@@ -74,6 +80,9 @@ class SettingsRepository(private val context: Context) {
     suspend fun setConfirmOrders(v: Boolean) = edit { it[K.confirmOrders] = v }
     suspend fun setLastSymbol(v: String) = edit { it[K.lastSymbol] = v }
     suspend fun setInterval(v: String) = edit { it[K.interval] = v }
+    suspend fun addRecentSymbol(v: String) = edit {
+        it[K.recentSymbols] = encodeRecent(pushRecent(decodeRecent(it[K.recentSymbols]), v))
+    }
     suspend fun setBackgroundNotify(v: Boolean) = edit { it[K.backgroundNotify] = v }
     suspend fun setBootStart(v: Boolean) = edit { it[K.bootStart] = v }
     suspend fun setNotify(category: com.binancemanager.futures.notify.NotifyCategory, v: Boolean) = edit {

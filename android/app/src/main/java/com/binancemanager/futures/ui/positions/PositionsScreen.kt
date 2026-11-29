@@ -2,7 +2,11 @@ package com.binancemanager.futures.ui.positions
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -64,7 +68,7 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 
 @Composable
-fun PositionsScreen(vm: PositionsViewModel = koinViewModel()) {
+fun PositionsScreen(onOpenChart: (String) -> Unit = {}, vm: PositionsViewModel = koinViewModel()) {
     val store = vm.store
     val positions by store.positions.collectAsState()
     val orders by store.orders.collectAsState()
@@ -90,7 +94,7 @@ fun PositionsScreen(vm: PositionsViewModel = koinViewModel()) {
             LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (positions.isEmpty()) item { Text("Không có vị thế đang mở.", color = TextDim) }
                 items(positions, key = { it.key }) { p ->
-                    PositionCard(p, marks[p.symbol]?.mark ?: p.markPrice, vm, store.rulesFor(p.symbol)?.priceDecimals ?: 2)
+                    PositionCard(p, marks[p.symbol]?.mark ?: p.markPrice, vm, store.rulesFor(p.symbol)?.priceDecimals ?: 2, onOpenChart)
                 }
             }
         } else {
@@ -100,7 +104,7 @@ fun PositionsScreen(vm: PositionsViewModel = koinViewModel()) {
             LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (orders.isEmpty()) item { Text("Không có lệnh đang mở.", color = TextDim) }
                 items(orders, key = { it.orderId }) { o ->
-                    OrderCard(o, marks[o.symbol]?.mark ?: 0.0, vm, store.rulesFor(o.symbol)?.priceDecimals ?: 2, store.rulesFor(o.symbol)?.qtyDecimals ?: 3)
+                    OrderCard(o, marks[o.symbol]?.mark ?: 0.0, vm, store.rulesFor(o.symbol)?.priceDecimals ?: 2, store.rulesFor(o.symbol)?.qtyDecimals ?: 3, onOpenChart)
                 }
             }
         }
@@ -124,14 +128,14 @@ fun PositionsScreen(vm: PositionsViewModel = koinViewModel()) {
 }
 
 @Composable
-private fun PositionCard(p: Position, mark: Double, vm: PositionsViewModel, decimals: Int) {
+private fun PositionCard(p: Position, mark: Double, vm: PositionsViewModel, decimals: Int, onOpenChart: (String) -> Unit) {
     val pnl = p.pnlAt(mark)
     var tpSl by remember { mutableStateOf(false) }
     var close by remember { mutableStateOf(false) }
     var margin by remember { mutableStateOf(false) }
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(p.symbol, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            SymbolLink(p.symbol, onOpenChart)
             Badge(p.side, if (p.isLong) Up else Down)
             Badge("${if (p.marginType == "ISOLATED") "Isolated" else "Cross"} x${p.leverage}", TextDim)
         }
@@ -324,7 +328,7 @@ private fun MarginDialog(p: Position, vm: PositionsViewModel, onDismiss: () -> U
 }
 
 @Composable
-private fun OrderCard(o: OpenOrder, mark: Double, vm: PositionsViewModel, priceDec: Int, qtyDec: Int) {
+private fun OrderCard(o: OpenOrder, mark: Double, vm: PositionsViewModel, priceDec: Int, qtyDec: Int, onOpenChart: (String) -> Unit) {
     var amend by remember { mutableStateOf(false) }
     var cancel by remember { mutableStateOf(false) }
     var pendingTpSl by remember { mutableStateOf<PendingTpSl?>(null) }
@@ -336,7 +340,7 @@ private fun OrderCard(o: OpenOrder, mark: Double, vm: PositionsViewModel, priceD
     val usdt = if (ref > 0) o.quantity * ref else 0.0
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(o.symbol, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            SymbolLink(o.symbol, onOpenChart)
             Badge(o.side, if (o.side == "BUY") Up else Down)
             Badge(o.type, TextDim)
             if (o.reduceOnly) Badge("Reduce", TextDim)
@@ -471,4 +475,28 @@ private fun AmendDialog(o: OpenOrder, priceDec: Int, qtyDec: Int, vm: PositionsV
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy bỏ") } },
         containerColor = Surface2,
     )
+}
+
+
+/** Tappable symbol title: opens the Terminal chart for it (separate from the Sửa/Hủy buttons). */
+@Composable
+private fun SymbolLink(symbol: String, onOpen: (String) -> Unit) {
+    Row(
+        Modifier.clickable { onOpen(symbol) }.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            symbol,
+            fontWeight = FontWeight.Bold,
+            fontSize = 16.sp,
+            color = MaterialTheme.colorScheme.primary,
+            textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
+        )
+        androidx.compose.material3.Icon(
+            Icons.Default.ArrowDropDown,
+            contentDescription = "Xem biểu đồ $symbol",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+        )
+    }
 }

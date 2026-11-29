@@ -90,6 +90,11 @@ Cài đặt → **Thông báo khớp lệnh**. Thông báo Android (tiếng Vi�
 - **Cảm ứng**: nhấn giữ hoặc chạm để hiện crosshair kèm O/H/L/C, % thay đổi, khối lượng và thời gian nến; sau khi nhấn giữ có thể kéo để di chuyển; chạm lại cùng nến để ẩn. Kéo ngang để xem nến cũ (tự tải thêm lịch sử), pinch để zoom; kéo dọc vẫn cuộn màn hình.
 - **WebSocket Binance Futures**: các URL cũ `wss://fstream.binance.com/ws|stream` đã bị Binance ngừng (23/04/2026). App dùng URL định tuyến mới: `wss://fstream.binance.com/market/ws/...` (mark price, kline), `wss://fstream.binance.com/private/ws?listenKey=...&events=...` (user data). Testnet vẫn dùng `wss://stream.binancefuture.com/ws/...` (chưa kiểm chứng).
 
+## Chọn cặp giao dịch
+
+- Tab **Vị thế** / **Lệnh mở**: chạm vào tên cặp (gạch chân, có mũi tên) để chuyển sang Terminal và xem biểu đồ cặp đó; nút Sửa/Hủy/TP-SL không bị ảnh hưởng.
+- Bộ chọn cặp ở Terminal: để trống ô tìm kiếm thì hiện tối đa 6 cặp xem gần đây (lưu bền trong DataStore, mới nhất lên đầu, không trùng; chọn từ tab Vị thế cũng tính; thiếu thì bổ sung BTC/ETH/BNB/SOL/XRP/DOGE USDT); gõ để tìm thì hiện tối đa 6 kết quả (khớp chính xác → đầu chuỗi → chứa chuỗi; chỉ USDT-M perpetual đang TRADING).
+
 ## Bảo mật
 
 - API key/secret được mã hóa bằng Android Keystore (AES-256-GCM, key không xuất được khỏi phần cứng/TEE nếu thiết bị hỗ trợ), chỉ lưu trên máy. Secret không bao giờ được log, không hiển thị lại; UI chỉ hiện key đã che (`vmPU...8k9L`).

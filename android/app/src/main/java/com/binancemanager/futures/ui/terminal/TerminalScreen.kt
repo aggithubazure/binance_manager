@@ -27,6 +27,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import com.binancemanager.futures.domain.PendingTpSl
+import com.binancemanager.futures.domain.SUGGESTION_LIMIT
+import com.binancemanager.futures.domain.suggestSymbols
 import com.binancemanager.futures.domain.buildOverlayLines
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -217,6 +219,7 @@ fun TerminalScreen(vm: TerminalViewModel = koinViewModel()) {
     if (pickSymbol) {
         SymbolPicker(
             symbols = symbols.map { it.symbol },
+            recent = settings.recentSymbols,
             current = state.symbol,
             onPick = { vm.selectSymbol(it); pickSymbol = false },
             onDismiss = { pickSymbol = false },
@@ -260,12 +263,9 @@ private fun place(vm: TerminalViewModel, form: OrderForm, side: String, scope: k
 }
 
 @Composable
-private fun SymbolPicker(symbols: List<String>, current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+private fun SymbolPicker(symbols: List<String>, recent: List<String>, current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
     var query by remember { mutableStateOf("") }
-    val filtered = remember(query, symbols) {
-        val q = query.trim().uppercase()
-        symbols.filter { q.isEmpty() || it.contains(q) }.take(200)
-    }
+    val shown = remember(query, symbols, recent) { suggestSymbols(query, recent, symbols) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Chọn cặp giao dịch") },
@@ -273,15 +273,20 @@ private fun SymbolPicker(symbols: List<String>, current: String, onPick: (String
             Column {
                 OutlinedTextField(query, { query = it }, label = { Text("Tìm (BTC, ETH...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (symbols.isEmpty()) Text("Đang tải danh sách...", color = TextDim, modifier = Modifier.padding(top = 8.dp))
-                LazyColumn(Modifier.height(320.dp)) {
-                    items(filtered) { s ->
-                        Text(
-                            s,
-                            modifier = Modifier.fillMaxWidth().clickable { onPick(s) }.padding(vertical = 10.dp),
-                            color = if (s == current) Gold else MaterialTheme.colorScheme.onSurface,
-                            fontWeight = if (s == current) FontWeight.Bold else FontWeight.Normal,
-                        )
-                    }
+                Text(
+                    if (query.isBlank()) "Xem gần đây" else "Kết quả (tối đa $SUGGESTION_LIMIT)",
+                    color = TextDim, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp),
+                )
+                if (shown.isEmpty() && query.isNotBlank() && symbols.isNotEmpty()) {
+                    Text("Không tìm thấy cặp phù hợp.", color = TextDim, modifier = Modifier.padding(top = 8.dp))
+                }
+                shown.forEach { s ->
+                    Text(
+                        s,
+                        modifier = Modifier.fillMaxWidth().clickable { onPick(s) }.padding(vertical = 10.dp),
+                        color = if (s == current) Gold else MaterialTheme.colorScheme.onSurface,
+                        fontWeight = if (s == current) FontWeight.Bold else FontWeight.Normal,
+                    )
                 }
             }
         },
@@ -290,7 +295,6 @@ private fun SymbolPicker(symbols: List<String>, current: String, onPick: (String
         containerColor = Surface2,
     )
 }
-
 @Composable
 private fun LeverageDialog(current: Int, symbol: String, onApply: (Int) -> Unit, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf(current.toString()) }

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.binancemanager.futures.binance.BinanceException
 import com.binancemanager.futures.crash.CrashReporter
+import com.binancemanager.futures.data.SymbolNav
 import com.binancemanager.futures.data.TradingStore
 import com.binancemanager.futures.domain.Candle
 import com.binancemanager.futures.domain.applyCandleTick
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -39,7 +41,7 @@ data class TerminalState(
     val dualSide: Boolean = false,
 )
 
-class TerminalViewModel(val store: TradingStore, private val settingsRepo: SettingsRepository) : ViewModel() {
+class TerminalViewModel(val store: TradingStore, private val settingsRepo: SettingsRepository, private val nav: SymbolNav) : ViewModel() {
     private val _state = MutableStateFlow(TerminalState())
     val state: StateFlow<TerminalState> = _state.asStateFlow()
 
@@ -56,6 +58,11 @@ class TerminalViewModel(val store: TradingStore, private val settingsRepo: Setti
             val s = settingsRepo.settings.first()
             _state.update { it.copy(symbol = s.lastSymbol, interval = s.interval) }
             loadChart()
+            // Requests from other tabs (tap on a symbol in Vị thế / Lệnh mở); handled after the saved symbol is restored.
+            nav.pending.filterNotNull().collect {
+                selectSymbol(it)
+                nav.consume(it)
+            }
         }
         viewModelScope.launch {
             store.session.map { it.account?.id to it.env }.distinctUntilChanged().collect {
@@ -68,6 +75,7 @@ class TerminalViewModel(val store: TradingStore, private val settingsRepo: Setti
     }
 
     fun selectSymbol(symbol: String) {
+        viewModelScope.launch { settingsRepo.addRecentSymbol(symbol) }
         if (symbol == _state.value.symbol) return
         _state.update { it.copy(symbol = symbol, candles = emptyList(), leverage = null, marginType = null) }
         viewModelScope.launch { settingsRepo.setLastSymbol(symbol) }
