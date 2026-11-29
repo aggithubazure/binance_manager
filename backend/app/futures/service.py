@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import add_audit
+from app.binance.algo import CONDITIONAL_TYPES, algo_to_order, to_algo_params
 from app.binance.client import BinanceFuturesClient, fmt_decimal
 from app.binance.errors import BinanceAPIError, BinanceError
 from app.binance.exchange_info import (
@@ -129,6 +130,10 @@ class FuturesService:
         except BinanceError as exc:
             await self._audit_failure(action, symbol, payload, exc.user_message, None)
             raise
+        except OrderValidationError as exc:
+            # raised mid-operation (e.g. algo replace failed after the old order was cancelled)
+            await self._audit_failure(action, symbol, payload, exc.message, None)
+            raise
         add_audit(
             self.session,
             action=action,
@@ -181,12 +186,29 @@ class FuturesService:
             ],
         )
 
+    async def all_open_orders(self, symbol: str | None = None, *, strict: bool = False) -> list[dict[str, Any]]:
+        """Regular open orders + algo (conditional) orders in one list, algo rows flagged ``isAlgo``.
+
+        Reads tolerate a failing algo endpoint (e.g. an environment without it); ``strict`` re-raises.
+        """
+
+        async def algo() -> list[dict[str, Any]]:
+            try:
+                return [algo_to_order(a) for a in await self.client.get_open_algo_orders(symbol)]
+            except BinanceAPIError:
+                if strict:
+                    raise
+                return []
+
+        regular, conditional = await asyncio.gather(self.client.get_open_orders(symbol), algo())
+        return [*regular, *conditional]
+
     async def positions(
         self, symbol: str | None = None, open_orders: list[dict[str, Any]] | None = None
     ) -> list[s.PositionOut]:
         if open_orders is None:
             risk, open_orders = await asyncio.gather(
-                self.client.get_position_risk(symbol), self.client.get_open_orders(symbol)
+                self.client.get_position_risk(symbol), self.all_open_orders(symbol)
             )
         else:
             risk = await self.client.get_position_risk(symbol)
@@ -215,6 +237,7 @@ class FuturesService:
                             type=o["type"],
                             stop_price=_f(o.get("stopPrice")),
                             working_type=o.get("workingType"),
+                            is_algo=bool(o.get("isAlgo")),
                         )
                 return None
 
@@ -241,7 +264,7 @@ class FuturesService:
         return out
 
     async def open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
-        return await self.client.get_open_orders(symbol)
+        return await self.all_open_orders(symbol)
 
     async def symbol_config(self, symbol: str) -> dict[str, Any]:
         """Leverage / margin type of a symbol (positionRisk lists it even without a position)."""
@@ -474,7 +497,9 @@ class FuturesService:
             "newClientOrderId": req.client_order_id,
             "newOrderRespType": "RESULT",
         }
-        order = await self._audited("ORDER_CREATE", req.symbol, {"params": params}, lambda: self.client.new_order(params))
+        order = await self._audited(
+            "ORDER_CREATE", req.symbol, {"params": params}, lambda: self._submit_order(params)
+        )
 
         result = s.OrderResult(
             order=order,
@@ -522,9 +547,24 @@ class FuturesService:
             "newOrderRespType": "RESULT",
         }
         payload = {"params": params, "kind": kind, "parent_order_id": parent_order_id}
-        return await self._audited(action, symbol, payload, lambda: self.client.new_order(params))
+        return await self._audited(action, symbol, payload, lambda: self._submit_order(params))
+
+    async def _submit_order(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Send an order via the right endpoint: conditional types use the Algo Order API."""
+        if params.get("type") in CONDITIONAL_TYPES:
+            return algo_to_order(await self.client.new_algo_order(to_algo_params(params)))
+        return await self.client.new_order(params)
+
+    async def _cancel_any(self, symbol: str, order: dict[str, Any]) -> None:
+        if order.get("isAlgo"):
+            await self.client.cancel_algo_order(int(order["algoId"]))
+        else:
+            await self.client.cancel_order(symbol, order["orderId"])
 
     async def amend_order(self, order_id: int, req: s.OrderAmend) -> dict[str, Any]:
+        if req.is_algo:
+            return await self._amend_algo_order(order_id, req)
+        assert req.quantity is not None and req.price is not None
         rules = await self.rules.get_tradable_rules(req.symbol, self.is_testnet)
         quantity = normalize_quantity(rules, req.quantity)
         price = normalize_price(rules, req.price)
@@ -540,15 +580,102 @@ class FuturesService:
             "ORDER_AMEND", req.symbol, {"params": params}, lambda: self.client.modify_order(params)
         )
 
-    async def cancel_order(self, symbol: str, order_id: int) -> dict[str, Any]:
+    async def _amend_algo_order(self, algo_id: int, req: s.OrderAmend) -> dict[str, Any]:
+        """Algo orders cannot be amended in place: cancel, then re-place with the new values (restore on failure)."""
+        rules = await self.rules.get_tradable_rules(req.symbol, self.is_testnet)
+        current = algo_to_order(await self.client.get_algo_order(algo_id))
+        if current.get("symbol") not in (None, req.symbol):
+            raise OrderValidationError("Lệnh điều kiện không thuộc cặp giao dịch này.", "ALGO_SYMBOL_MISMATCH")
+        old = self._algo_order_params(current)
+        new = dict(old)
+        market_lot = old["type"] in MARKET_LOT_TYPES
+        if req.stop_price is not None:
+            new["stopPrice"] = normalize_price(rules, req.stop_price, field="giá kích hoạt")
+        if req.price is not None and not market_lot:
+            new["price"] = normalize_price(rules, req.price)
+        if req.quantity is not None and not old.get("closePosition"):
+            new["quantity"] = normalize_quantity(rules, req.quantity, market=market_lot)
+        if req.callback_rate is not None:
+            new["callbackRate"] = req.callback_rate
+        if req.activation_price is not None:
+            new["activationPrice"] = normalize_price(rules, req.activation_price, field="giá kích hoạt trailing")
+        if req.working_type is not None:
+            new["workingType"] = req.working_type
+        if new.get("price") is not None and new.get("quantity") is not None and not new.get("reduceOnly"):
+            check_min_notional(rules, new["price"], new["quantity"])
+
+        payload: dict[str, Any] = {"algo_id": algo_id, "old": old, "new": new, "restored": None}
+
+        async def operation() -> dict[str, Any]:
+            try:
+                await self.client.cancel_algo_order(algo_id)
+            except BinanceAPIError as exc:
+                if exc.code not in ALREADY_GONE_CODES:
+                    raise
+                raise OrderValidationError(
+                    "Lệnh điều kiện không còn tồn tại (có thể đã kích hoạt hoặc đã bị hủy).", "ALGO_ORDER_GONE"
+                ) from None
+            try:
+                return await self._submit_order(new)
+            except BinanceError as exc:
+                try:
+                    await self._submit_order(old)
+                    payload["restored"] = True
+                    tail = "Đã khôi phục lệnh cũ."
+                except BinanceError:
+                    payload["restored"] = False
+                    tail = "KHÔNG khôi phục được lệnh cũ, hãy kiểm tra lại các lệnh đang mở."
+                raise OrderValidationError(
+                    f"Sửa lệnh điều kiện thất bại khi đặt lại lệnh mới: {exc.user_message} {tail}", "ALGO_REPLACE_FAILED"
+                ) from exc
+
+        return await self._audited("ORDER_AMEND", req.symbol, payload, operation)
+
+    @staticmethod
+    def _algo_order_params(order: dict[str, Any]) -> dict[str, Any]:
+        """Rebuild /order style params from a normalised algo order so it can be re-submitted."""
+        close = bool(order.get("closePosition"))
+        position_side = order.get("positionSide", "BOTH")
+        order_type = order["type"]
+        price = _d(order.get("price", 0))
+        activation = _d(order.get("activatePrice", 0))
+        rate = _d(order.get("priceRate", 0))
+        return {
+            "symbol": order["symbol"],
+            "side": order["side"],
+            "type": order_type,
+            "quantity": None if close else _d(order.get("origQty", 0)),
+            "price": price if price > 0 else None,
+            "stopPrice": _d(order.get("stopPrice", 0)) or None,
+            "timeInForce": order.get("timeInForce") if order_type in LIMIT_TIF_TYPES else None,
+            "reduceOnly": True if order.get("reduceOnly") and not close else None,
+            "positionSide": position_side if position_side in ("LONG", "SHORT") else None,
+            "closePosition": True if close else None,
+            "workingType": order.get("workingType"),
+            "priceProtect": True if order.get("priceProtect") else None,
+            "activationPrice": activation if activation > 0 else None,
+            "callbackRate": rate if rate > 0 else None,
+        }
+
+    async def cancel_order(self, symbol: str, order_id: int, is_algo: bool = False) -> dict[str, Any]:
+        if is_algo:
+            return await self._audited(
+                "ORDER_CANCEL",
+                symbol,
+                {"algo_id": order_id, "is_algo": True},
+                lambda: self.client.cancel_algo_order(order_id),
+            )
         return await self._audited(
             "ORDER_CANCEL", symbol, {"order_id": order_id}, lambda: self.client.cancel_order(symbol, order_id)
         )
 
     async def cancel_all_orders(self, symbol: str) -> dict[str, Any]:
-        return await self._audited(
-            "ORDER_CANCEL_ALL", symbol, {}, lambda: self.client.cancel_all_open_orders(symbol)
-        )
+        async def operation() -> dict[str, Any]:
+            regular = await self.client.cancel_all_open_orders(symbol)
+            algo = await self.client.cancel_all_algo_orders(symbol)
+            return {**regular, "algo": algo}
+
+        return await self._audited("ORDER_CANCEL_ALL", symbol, {}, operation)
 
     # --- positions -------------------------------------------------------------
 
@@ -624,7 +751,7 @@ class FuturesService:
         }
 
         async def operation() -> dict[str, Any]:
-            existing = await self.client.get_open_orders(req.symbol)
+            existing = await self.all_open_orders(req.symbol, strict=True)
             for order in existing:
                 if (
                     order.get("symbol", req.symbol) == req.symbol
@@ -633,7 +760,7 @@ class FuturesService:
                     and order.get("closePosition")
                 ):
                     try:
-                        await self.client.cancel_order(req.symbol, order["orderId"])
+                        await self._cancel_any(req.symbol, order)
                     except BinanceAPIError as exc:
                         if exc.code not in ALREADY_GONE_CODES:
                             raise
@@ -649,9 +776,8 @@ class FuturesService:
                     "workingType": spec.working_type,
                     "priceProtect": spec.price_protect,
                     "positionSide": position_side if position_side in ("LONG", "SHORT") else None,
-                    "newOrderRespType": "RESULT",
                 }
-                placed[kind] = await self.client.new_order(params)
+                placed[kind] = await self._submit_order(params)
                 payload["placed_order_ids"].append(placed[kind].get("orderId"))
             return placed
 

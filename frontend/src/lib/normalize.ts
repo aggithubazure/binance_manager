@@ -54,6 +54,7 @@ export function fromWsOrder(o: Raw, prev?: Order): Order {
     callback: n(o.callback_rate),
     activation: n(o.activation_price),
     status: s(o.status, "NEW"),
+    ...(o.is_algo ? { isAlgo: true } : {}),
   };
 }
 
@@ -78,6 +79,7 @@ export function fromRestOrder(o: Raw): Order {
     callback: n(o.priceRate),
     activation: n(o.activatePrice),
     status: s(o.status, "NEW"),
+    ...(o.isAlgo ? { isAlgo: true } : {}),
   };
 }
 

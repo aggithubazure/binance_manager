@@ -107,6 +107,53 @@ def normalize_order_trade_update(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+ALGO_FINAL_STATUSES = frozenset({"TRIGGERED", "FINISHED", "CANCELED", "REJECTED", "EXPIRED"})
+
+
+def normalize_algo_update(event: dict[str, Any]) -> dict[str, Any]:
+    """ALGO_UPDATE (conditional order lifecycle) -> `algo_update`.
+
+    The order is shaped like `order_update.order` plus `is_algo`/`algo_id`; `order_id` is the algoId.
+    A TRIGGERED order spawns a regular order whose fills arrive as ORDER_TRADE_UPDATE (`triggered_order_id`).
+    """
+    o = event.get("o") or {}
+    status = o.get("X")
+    return {
+        "type": "algo_update",
+        "event_time": int(event.get("E") or 0),
+        "execution_type": status,
+        "final": status in ALGO_FINAL_STATUSES,
+        "triggered_order_id": o.get("ai") or None,
+        "reason": o.get("rm") or None,
+        "order": {
+            **_order_common(
+                order_id=o.get("aid"),
+                client_order_id=o.get("caid"),
+                symbol=o.get("s"),
+                side=o.get("S"),
+                order_type=o.get("o"),
+                original_type=o.get("o"),
+                time_in_force=o.get("f"),
+                status=status,
+                quantity=o.get("q"),
+                filled_qty=0,
+                price=o.get("p"),
+                avg_price=0,
+                stop_price=o.get("tp"),
+                reduce_only=o.get("R"),
+                close_position=o.get("cp"),
+                position_side=o.get("ps"),
+                working_type=o.get("wt"),
+                activation_price=o.get("ap"),
+                callback_rate=o.get("cr"),
+                update_time=event.get("E") or event.get("T"),
+            ),
+            "is_algo": True,
+            "algo_id": o.get("aid"),
+        },
+    }
+
+
 def normalize_account_config_update(event: dict[str, Any]) -> dict[str, Any] | None:
     config = event.get("ac")
     if isinstance(config, dict) and "l" in config:
@@ -141,7 +188,8 @@ def normalize_margin_call(event: dict[str, Any]) -> dict[str, Any]:
 
 def normalize_rest_order(order: dict[str, Any]) -> dict[str, Any]:
     """Open-order from REST in the same shape as `order_update.order` (without trade fields)."""
-    return _order_common(
+    is_algo = bool(order.get("isAlgo"))
+    common = _order_common(
         order_id=order.get("orderId"),
         client_order_id=order.get("clientOrderId"),
         symbol=order.get("symbol"),
@@ -163,6 +211,10 @@ def normalize_rest_order(order: dict[str, Any]) -> dict[str, Any]:
         callback_rate=order.get("priceRate"),
         update_time=order.get("updateTime"),
     )
+    if is_algo:
+        common["is_algo"] = True
+        common["algo_id"] = order.get("algoId")
+    return common
 
 
 def _order_common(**f: Any) -> dict[str, Any]:
@@ -199,6 +251,8 @@ def normalize_user_event(event: Any) -> dict[str, Any] | None:
         return normalize_account_update(event)
     if kind == "ORDER_TRADE_UPDATE":
         return normalize_order_trade_update(event)
+    if kind == "ALGO_UPDATE":
+        return normalize_algo_update(event)
     if kind == "ACCOUNT_CONFIG_UPDATE":
         return normalize_account_config_update(event)
     if kind == "MARGIN_CALL":

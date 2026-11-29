@@ -105,6 +105,8 @@ ERROR_MESSAGES_VI: dict[int, str] = {
     -4088: "Không được đặt lệnh khi cặp giao dịch đang giới hạn giao dịch.",
     -4104: "Loại hợp đồng không hợp lệ.",
     -4131: "Giá tốt nhất của đối thủ không thỏa điều kiện PERCENT_PRICE của sàn.",
+    -4120: "Loại lệnh điều kiện (Stop/TP/Trailing) phải đặt qua Algo Order API của Binance — hệ thống đã chuyển sang API này, hãy thử lại.",
+    -4130: "Đã có lệnh Stop/TP đóng toàn bộ vị thế cùng chiều đang mở cho cặp này.",
     -4135: "Lệnh Stop không hợp lệ với vị thế hiện tại.",
     -4137: "Giá đóng vị thế không hợp lệ.",
     -4164: "Giá trị lệnh (notional) nhỏ hơn mức tối thiểu của sàn (thường là 5 USDT).",

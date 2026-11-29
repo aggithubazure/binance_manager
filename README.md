@@ -91,7 +91,7 @@ All routes live under `/api/futures/{account_id}` (account UUID from `/api/accou
 | GET | `/balance` | wallet, margin balance, available, unrealized PnL, margin ratio (%) |
 | GET | `/pnl-history?days=30&tz_offset_minutes=0&symbol=` | `/fapi/v1/income` (REALIZED_PNL, FUNDING_FEE, COMMISSION) summed per local day, zero-filled, with cumulative net + totals (chart / PnL calendar) |
 | GET | `/positions` | `positionAmt != 0`, with attached TP/SL (closePosition TAKE_PROFIT_MARKET / STOP_MARKET) |
-| GET | `/open-orders?symbol=` | raw Binance open orders |
+| GET | `/open-orders?symbol=` | Binance open orders **plus** open algo (conditional) orders (`isAlgo`, `algoId`) |
 | GET/POST | `/position-mode` | one-way / hedge (`dual_side_position`); `-4059` = no change |
 | POST | `/leverage`, `/margin-type`, `/position-margin` | `margin_type` ISOLATED/CROSSED (`-4046` = no change); margin `action` add/reduce |
 | POST | `/orders` | LIMIT, MARKET, STOP, STOP_MARKET, TAKE_PROFIT, TAKE_PROFIT_MARKET, TRAILING_STOP_MARKET; `quantity` **or** `quote_amount` (USDT → coin); `reduce_only`, `position_side`, `close_position`, `working_type`; optional `take_profit` / `stop_loss` `{stop_price, working_type}` sent as `closePosition` conditional orders after the main order (a failing leg is reported in `*_error`, the main order still stands) |
@@ -119,6 +119,23 @@ Exchange rules (`/api/exchange-info`, JWT): `GET ?testnet=&trading_only=`, `GET 
 - `POST /orders` with `take_profit` / `stop_loss` places the entry, then closePosition conditionals. A failed leg does **not** fail the entry: it comes back as `take_profit_error` / `stop_loss_error` = `{code, message, detail}` (`detail` == `message`, so clients can read `detail` like every other error).
 - Binance only accepts closePosition TP/SL once a position exists, and TP/SL cannot be attached to a resting order. The web terminal therefore keeps TP/SL for unfilled entries (Limit/Stop with a rejected leg, Stop Market, Trailing) in `localStorage` (`term.pendingTpsl`, shown as a "TP/SL chờ" chip on the order) and sends `POST /positions/tpsl` when the WS reports the order filled. It only works while a tab is open; entries whose order vanished without a fill are dropped with a notice. The same box is editable from *Modify Order*.
 - TP/SL is not available together with Reduce-Only, and the backend rejects it for Stop Market / Take-Profit-Market / Trailing entries (`422`).
+
+### Conditional orders = Algo Order API (Mainnet since the 2025 migration)
+
+Binance USDⓈ-M moved **every** conditional order type (`STOP`, `STOP_MARKET`, `TAKE_PROFIT`, `TAKE_PROFIT_MARKET`, `TRAILING_STOP_MARKET`) to the Algo Order API; `POST /fapi/v1/order` answers `-4120` ("use the Algo Order API"). The backend therefore routes them as follows (`app/binance/algo.py`, `app/futures/service.py`):
+
+| Action | Binance endpoint |
+| --- | --- |
+| place conditional order (incl. attached TP/SL, `/positions/tpsl`, Stop/Trailing from the terminal) | `POST /fapi/v1/algoOrder` with `algoType=CONDITIONAL`; `stopPrice → triggerPrice`, `activationPrice → activatePrice`, `newClientOrderId → clientAlgoId` |
+| list | `GET /fapi/v1/openOrders` **+** `GET /fapi/v1/openAlgoOrders`, merged. Algo rows have `isAlgo: true`, `algoId`, and `orderId == algoId`; positions' TP/SL come from the algo rows |
+| cancel one | `DELETE /fapi/v1/algoOrder` (`DELETE /orders/{id}?symbol=…&is_algo=true`) |
+| cancel all of a symbol | `DELETE /fapi/v1/allOpenOrders` **and** `DELETE /fapi/v1/algoOpenOrders` (response: regular result + `algo`) |
+| modify (`PUT /orders/{id}` with `is_algo: true`, optional `stop_price`, `price`, `quantity`, `callback_rate`, `activation_price`, `working_type`) | algo orders cannot be amended: `GET algoOrder` → **cancel** (a duplicate closePosition order would be rejected with `-4130`) → place the new one. If the re-place fails the old order is re-placed (`422`, `code: ALGO_REPLACE_FAILED`, `detail` says whether it was restored) |
+| `/positions/tpsl` | lists open algo orders of the symbol, cancels the old closePosition TP/SL by `algoId`, places the new ones via `algoOrder` |
+
+WebSocket: `ALGO_UPDATE` is normalized to `{"type":"algo_update","event_time","execution_type":"NEW|TRIGGERING|TRIGGERED|FINISHED|CANCELED|REJECTED|EXPIRED","final":bool,"triggered_order_id","reason","order":{…same shape as order_update, "is_algo":true,"algo_id"}}` and `snapshot.open_orders[]` includes algo orders (`is_algo: true`). The actual fill after a trigger arrives as a regular `order_update`, so fill notifications are unchanged. The frontend upserts algo orders keyed by `(is_algo, order_id)` and removes them when `final`.
+
+> Not verified against real Binance Mainnet/Testnet (no keys were available): request/response shapes follow the official Algo Order API docs and the connector source and are covered by respx mocks only. Testnet may behave differently.
 
 ## WebSocket hub (phase 3)
 

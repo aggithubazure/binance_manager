@@ -266,9 +266,23 @@ export const futuresApi = {
     request("POST", `${f(id)}/position-margin`, { body: b }),
 
   placeOrder: (id: string, b: OrderBody) => request<PlaceOrderResult>("POST", `${f(id)}/orders`, { body: b }),
-  amendOrder: (id: string, orderId: number, b: { symbol: string; side: "BUY" | "SELL"; quantity: string; price: string }) =>
-    request("PUT", `${f(id)}/orders/${orderId}`, { body: b }),
-  cancelOrder: (id: string, orderId: number, symbol: string) => request("DELETE", `${f(id)}/orders/${orderId}`, { query: { symbol } }),
+  amendOrder: (
+    id: string,
+    orderId: number,
+    b: {
+      symbol: string;
+      side: "BUY" | "SELL";
+      quantity?: string;
+      price?: string;
+      is_algo?: boolean;
+      stop_price?: string;
+      callback_rate?: string;
+      activation_price?: string;
+      working_type?: string;
+    },
+  ) => request("PUT", `${f(id)}/orders/${orderId}`, { body: b }),
+  cancelOrder: (id: string, orderId: number, symbol: string, isAlgo = false) =>
+    request("DELETE", `${f(id)}/orders/${orderId}`, { query: isAlgo ? { symbol, is_algo: true } : { symbol } }),
   cancelAll: (id: string, symbol: string) => request("DELETE", `${f(id)}/orders`, { query: { symbol } }),
 
   setTpSl: (

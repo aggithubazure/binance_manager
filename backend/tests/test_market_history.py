@@ -1,6 +1,6 @@
 import httpx
 
-from tests.test_futures_api import BASE, acct, binance, q, url  # noqa: F401  (fixtures)
+from tests.test_futures_api import BASE, acct, algo_ids, binance, q, url  # noqa: F401  (fixtures)
 
 TESTNET = "https://testnet.binancefuture.com"
 

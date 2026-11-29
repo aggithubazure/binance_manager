@@ -138,10 +138,10 @@ function OrdersTable({ onModify }: { onModify: (id: number) => void }) {
       </thead>
       <tbody>
         {orders.map((o) => (
-          <tr key={o.id} data-od-id={`order-row-${o.id}`}>
+          <tr key={(o.isAlgo ? "a" : "o") + o.id} data-od-id={`order-row-${o.id}`}>
             <td className="num text-mut">{tsFmt(o.t)}</td>
             <td><b>{o.sym}</b></td>
-            <td>{ORDER_LABEL[o.type] ?? o.type}</td>
+            <td>{ORDER_LABEL[o.type] ?? o.type}{o.isAlgo && <span className="ml-1 text-[10.5px] text-mut" title="Lệnh điều kiện (Algo Order API)">· Algo</span>}</td>
             <td><Badge tone={o.side === "buy" ? "up" : "dn"}>{o.side === "buy" ? "Buy" : "Sell"}</Badge></td>
             <td className="r num">{o.price ? fmt(o.price, dp(o.sym)) : "Market"}</td>
             <td className="r num">
@@ -171,7 +171,7 @@ function OrdersTable({ onModify }: { onModify: (id: number) => void }) {
             </td>
             <td>
               <div className="flex justify-end gap-0.5">
-                {(o.type === "LIMIT" || (!o.reduce && !o.closePosition)) && <LinkBtn onClick={() => onModify(o.id)}>Modify</LinkBtn>}
+                {(o.isAlgo || o.type === "LIMIT" || (!o.reduce && !o.closePosition)) && <LinkBtn onClick={() => onModify(o.id)}>Modify</LinkBtn>}
                 <LinkBtn tone="dn" disabled={!!busy["cancel:" + o.id]} onClick={() => void cancelOrder(o.id)}>Cancel</LinkBtn>
               </div>
             </td>

@@ -129,7 +129,7 @@ interface State {
   closeAll: () => Promise<boolean>;
   cancelAll: () => Promise<boolean>;
   cancelOrder: (id: number) => Promise<boolean>;
-  modifyOrder: (id: number, price: number, amt: number) => Promise<boolean>;
+  modifyOrder: (id: number, price: number, amt: number, extra?: { stop?: number; callback?: number; activation?: number; workingType?: string }) => Promise<boolean>;
   setPending: (orderId: number, tp: number, sl: number, workingType: PendingTpSl["workingType"], ctx?: Pick<PendingTpSl, "sym" | "side" | "positionSide">) => void;
   adjustMargin: (id: string, v: number, add: boolean) => Promise<boolean>;
 
@@ -361,10 +361,10 @@ export const useStore = create<State>()(
           const raw = msg.order as Record<string, unknown>;
           if (!raw) break;
           const status = String(raw.status);
-          const prev = get().orders.find((o) => o.id === Number(raw.order_id));
+          const prev = get().orders.find((o) => o.id === Number(raw.order_id) && !o.isAlgo);
           const incoming = fromWsOrder(raw, prev);
           set((s) => {
-            const i = s.orders.findIndex((o) => o.id === incoming.id);
+            const i = s.orders.findIndex((o) => o.id === incoming.id && !o.isAlgo);
             if (ORDER_DONE.has(status)) {
               if (i >= 0) s.orders.splice(i, 1);
             } else if (i < 0) s.orders.unshift(incoming);
@@ -374,6 +374,30 @@ export const useStore = create<State>()(
           syncSymbols();
           scheduleResync();
           void settlePending(incoming.id, status);
+          break;
+        }
+        case "algo_update": {
+          // Conditional (TP/SL, stop, trailing) orders live on the Algo API; this only keeps the tables in sync.
+          // The fill after a trigger arrives as a regular order_update (and is announced there).
+          const raw = msg.order as Record<string, unknown>;
+          if (!raw) break;
+          const incoming = fromWsOrder({ ...raw, is_algo: true });
+          const status = String(raw.status);
+          const final = msg.final === true || ORDER_DONE.has(status);
+          set((s) => {
+            const i = s.orders.findIndex((o) => o.id === incoming.id && o.isAlgo);
+            if (final) {
+              if (i >= 0) s.orders.splice(i, 1);
+            } else if (i < 0) s.orders.unshift(incoming);
+            else if (incoming.ut >= s.orders[i].ut) s.orders[i] = { ...incoming, t: s.orders[i].t };
+          });
+          if (status === "REJECTED" || status === "EXPIRED") {
+            const reason = typeof msg.reason === "string" && msg.reason ? ` — ${msg.reason}` : "";
+            if (!localCancelled.delete(incoming.id))
+              get().toast("er", `Lệnh điều kiện bị ${status === "REJECTED" ? "từ chối" : "hết hạn"}`, `${incoming.sym} · #${incoming.id}${reason}`);
+          }
+          syncSymbols();
+          scheduleResync();
           break;
         }
         case "leverage_update": {
@@ -888,7 +912,7 @@ export const useStore = create<State>()(
         const o = get().orders.find((x) => x.id === oid);
         if (!acct || !o) return false;
         localCancelled.add(oid); // the WS CANCELED event can beat the REST response
-        const ok = await run("cancel:" + oid, "Hủy lệnh thất bại", () => futuresApi.cancelOrder(acct, oid, o.sym));
+        const ok = await run("cancel:" + oid, "Hủy lệnh thất bại", () => futuresApi.cancelOrder(acct, oid, o.sym, !!o.isAlgo));
         if (!ok) localCancelled.delete(oid);
         if (ok) {
           dropPending([pendingKey(acct, oid)]);
@@ -896,16 +920,33 @@ export const useStore = create<State>()(
         }
         return ok;
       },
-      modifyOrder: async (oid, price, amt) => {
+      modifyOrder: async (oid, price, amt, extra) => {
         const acct = needAcct();
         const o = get().orders.find((x) => x.id === oid);
         if (!acct || !o) return false;
+        const side = o.side === "buy" ? "BUY" : "SELL";
+        if (o.isAlgo) {
+          // Algo orders cannot be amended in place: the backend cancels and re-places them (restoring the old one on failure).
+          const body: Parameters<typeof futuresApi.amendOrder>[2] = { symbol: o.sym, side, is_algo: true };
+          if (extra?.stop && extra.stop > 0) body.stop_price = dstr(extra.stop);
+          if (extra?.callback && extra.callback > 0) body.callback_rate = dstr(extra.callback);
+          if (extra?.activation && extra.activation > 0) body.activation_price = dstr(extra.activation);
+          if (!o.closePosition && amt > 0) body.quantity = dstr(amt);
+          if (price > 0 && (o.type === "STOP" || o.type === "TAKE_PROFIT")) body.price = dstr(price);
+          if (extra?.workingType) body.working_type = extra.workingType;
+          const ok = await run("modify:" + oid, "Sửa lệnh điều kiện thất bại", () => futuresApi.amendOrder(acct, oid, body));
+          if (ok) {
+            get().toast("ok", "Đã sửa lệnh điều kiện", `${o.sym} @ ${fmt(extra?.stop || o.stop, dpOf(o.sym))} (hủy + đặt lại)`);
+            scheduleResync();
+          }
+          return ok;
+        }
         if (price <= 0 || amt <= o.filled) {
           get().toast("er", "Giá trị không hợp lệ", "Amount phải lớn hơn phần đã khớp.");
           return false;
         }
         const ok = await run("modify:" + oid, "Sửa lệnh thất bại", () =>
-          futuresApi.amendOrder(acct, oid, { symbol: o.sym, side: o.side === "buy" ? "BUY" : "SELL", quantity: dstr(amt), price: dstr(price) }),
+          futuresApi.amendOrder(acct, oid, { symbol: o.sym, side, quantity: dstr(amt), price: dstr(price) }),
         );
         if (ok) get().toast("ok", "Sửa lệnh thành công", `${o.sym} @ ${fmt(price, dpOf(o.sym))}`);
         return ok;

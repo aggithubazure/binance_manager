@@ -75,6 +75,7 @@ def rig(tmp_path):
         router.get(url__regex=r".*/fapi/v1/openOrders").mock(
             return_value=httpx.Response(200, json=[open_order(11, "STOP_MARKET")])
         )
+        router.get(url__regex=r".*/fapi/v1/openAlgoOrders").mock(return_value=httpx.Response(200, json=[]))
         with TestClient(app) as tc:
             yield Rig(tc, fake, settings)
 
@@ -156,6 +157,7 @@ def test_heartbeat_ping_when_idle(tmp_path):
         router.get(url__regex=r".*/fapi/v2/account").mock(return_value=httpx.Response(200, json={}))
         router.get(url__regex=r".*/fapi/v2/positionRisk").mock(return_value=httpx.Response(200, json=[]))
         router.get(url__regex=r".*/fapi/v1/openOrders").mock(return_value=httpx.Response(200, json=[]))
+        router.get(url__regex=r".*/fapi/v1/openAlgoOrders").mock(return_value=httpx.Response(200, json=[]))
         with TestClient(app) as tc:
             rig = Rig(tc, fake, settings)
             with rig.connect(rig.add_account()) as ws:
@@ -220,6 +222,7 @@ def test_expired_token_closes_socket_unless_refreshed(tmp_path):
         router.get(url__regex=r".*/fapi/v2/account").mock(return_value=httpx.Response(200, json={}))
         router.get(url__regex=r".*/fapi/v2/positionRisk").mock(return_value=httpx.Response(200, json=[]))
         router.get(url__regex=r".*/fapi/v1/openOrders").mock(return_value=httpx.Response(200, json=[]))
+        router.get(url__regex=r".*/fapi/v1/openAlgoOrders").mock(return_value=httpx.Response(200, json=[]))
         with TestClient(app) as tc:
             rig = Rig(tc, fake, settings)
             account_id = rig.add_account()

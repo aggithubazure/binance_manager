@@ -51,7 +51,7 @@ async def build_snapshot(client: BinanceFuturesClient, account_id: str, is_testn
         rules=None,  # type: ignore[arg-type]
         session=None,  # type: ignore[arg-type]
     )
-    orders = await client.get_open_orders()
+    orders = await service.all_open_orders()
     balance, positions = await asyncio.gather(service.balance(), service.positions(open_orders=orders))
     return {
         "type": "snapshot",

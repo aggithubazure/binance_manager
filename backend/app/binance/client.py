@@ -201,3 +201,25 @@ class BinanceFuturesClient:
 
     async def cancel_all_open_orders(self, symbol: str) -> dict[str, Any]:
         return await self.signed_delete("/fapi/v1/allOpenOrders", {"symbol": symbol})
+
+    # --- Algo (conditional) orders ----------------------------------------------
+    # Binance moved every conditional type (STOP, STOP_MARKET, TAKE_PROFIT, TAKE_PROFIT_MARKET,
+    # TRAILING_STOP_MARKET) off /fapi/v1/order (error -4120) onto the Algo Order API.
+
+    async def new_algo_order(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self.signed_post("/fapi/v1/algoOrder", {"algoType": "CONDITIONAL", **params})
+
+    async def cancel_algo_order(self, algo_id: int) -> dict[str, Any]:
+        return await self.signed_delete("/fapi/v1/algoOrder", {"algoId": algo_id})
+
+    async def cancel_all_algo_orders(self, symbol: str) -> dict[str, Any]:
+        return await self.signed_delete("/fapi/v1/algoOpenOrders", {"symbol": symbol})
+
+    async def get_open_algo_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        return await self.signed_get("/fapi/v1/openAlgoOrders", {"symbol": symbol})
+
+    async def get_algo_order(self, algo_id: int) -> dict[str, Any]:
+        return await self.signed_get("/fapi/v1/algoOrder", {"algoId": algo_id})
+
+    async def get_all_algo_orders(self, symbol: str, limit: int = 100) -> list[dict[str, Any]]:
+        return await self.signed_get("/fapi/v1/allAlgoOrders", {"symbol": symbol, "limit": limit})

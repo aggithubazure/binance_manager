@@ -13,6 +13,80 @@ import { Dialog, DialogBody, DialogClose, DialogContent, DialogFooter } from "@/
 import { Field, Kv, Seg } from "@/components/ui/field";
 
 export function ModifyOrderDialog({ id, onClose }: { id: number; onClose: () => void }) {
+  const algo = useStore((s) => !!s.orders.find((x) => x.id === id)?.isAlgo);
+  return algo ? <ModifyAlgoDialog id={id} onClose={onClose} /> : <ModifyLimitDialog id={id} onClose={onClose} />;
+}
+
+/** Conditional (Algo API) orders: no in-place amend on Binance, so saving cancels the order and places a new one. */
+function ModifyAlgoDialog({ id, onClose }: { id: number; onClose: () => void }) {
+  const o = useStore((s) => s.orders.find((x) => x.id === id));
+  const base = useStore((s) => (o ? s.rules[o.sym]?.base_asset ?? o.sym.replace(/USDT$/, "") : ""));
+  const rule = useStore((s) => (o ? s.rules[o.sym] : undefined));
+  const modifyOrder = useStore((s) => s.modifyOrder);
+  const toast = useStore((s) => s.toast);
+  const busy = useStore((s) => !!s.busy["modify:" + id]);
+  const trailing = o?.type === "TRAILING_STOP_MARKET";
+  const limitLeg = o?.type === "STOP" || o?.type === "TAKE_PROFIT";
+  const [stop, setStop] = useState(o?.stop ? String(o.stop) : "");
+  const [price, setPrice] = useState(o?.price ? String(o.price) : "");
+  const [qty, setQty] = useState(o && !o.closePosition ? qtyText(o.amt, rule) : "");
+  const [cb, setCb] = useState(o?.callback ? String(o.callback) : "");
+  const [act, setAct] = useState(o?.activation ? String(o.activation) : "");
+  const [wt, setWt] = useState(o?.workingType === "CONTRACT_PRICE" ? "CONTRACT_PRICE" : "MARK_PRICE");
+  const [err, setErr] = useState("");
+  if (!o) return null;
+  const submit = async () => {
+    setErr("");
+    const stopV = floorPrice(num(stop), rule);
+    const priceV = floorPrice(num(price), rule);
+    const qtyV = o.closePosition ? 0 : floorQty(num(qty), rule);
+    if (!trailing && stopV <= 0) return setErr("Nhập giá kích hoạt (trigger) hợp lệ.");
+    if (limitLeg && priceV <= 0) return setErr("Nhập giá đặt lệnh (price) hợp lệ.");
+    if (trailing && (num(cb) < 0.1 || num(cb) > 5)) return setErr("Callback rate phải trong khoảng 0.1–5 (%).");
+    if (!o.closePosition) {
+      const chk = checkQty(qtyV, limitLeg ? priceV : stopV || o.price, 0, rule);
+      if (!chk.ok) return setErr(chk.error ?? "Khối lượng không hợp lệ.");
+    }
+    if (await modifyOrder(o.id, priceV, qtyV, { stop: stopV, callback: trailing ? num(cb) : 0, activation: trailing ? floorPrice(num(act), rule) : 0, workingType: wt })) {
+      if (o.closePosition) toast("in", "Lệnh đóng vị thế (closePosition)", "Khối lượng tự khớp theo toàn bộ vị thế.");
+      onClose();
+    }
+  };
+  return (
+    <Dialog open onOpenChange={(v) => !v && onClose()}>
+      <DialogContent title={`Modify Conditional · ${o.sym}`}>
+        <form onSubmit={(e) => (e.preventDefault(), void submit())}>
+          <DialogBody>
+            <Kv k="Loại lệnh"><b>{o.type}{o.closePosition ? " · closePosition" : ""}</b></Kv>
+            {!trailing && <Field lg label="Trigger price" suffix="USDT" inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} autoFocus />}
+            {limitLeg && <Field lg label="Price" suffix="USDT" inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} />}
+            {trailing && (
+              <div className="grid grid-cols-2 gap-2.5">
+                <Field label="Callback rate" suffix="%" inputMode="decimal" value={cb} onChange={(e) => setCb(e.target.value)} />
+                <Field label="Activation price" suffix="USDT" inputMode="decimal" value={act} onChange={(e) => setAct(e.target.value)} />
+              </div>
+            )}
+            {!o.closePosition && <Field lg label="Amount" suffix={base} inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} />}
+            <Seg value={wt} onChange={setWt} options={[{ value: "MARK_PRICE", label: "Mark" }, { value: "CONTRACT_PRICE", label: "Last" }]} />
+            <span className="text-[11.5px] text-mut">
+              Binance không cho sửa trực tiếp lệnh điều kiện (Algo Order): hệ thống sẽ hủy lệnh cũ rồi đặt lệnh mới. Nếu đặt lại lỗi, lệnh cũ được khôi phục tự động.
+            </span>
+            {err && <span role="alert" className="text-xs text-dn">{err}</span>}
+          </DialogBody>
+          <DialogFooter>
+            <DialogClose asChild><Button>Hủy</Button></DialogClose>
+            <Button variant="primary" type="submit" disabled={busy}>
+              {busy && <Loader2 size={14} className="animate-spin" />}
+              Lưu
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ModifyLimitDialog({ id, onClose }: { id: number; onClose: () => void }) {
   const o = useStore((s) => s.orders.find((x) => x.id === id));
   const base = useStore((s) => (o ? s.rules[o.sym]?.base_asset ?? o.sym.replace(/USDT$/, "") : ""));
   const rule = useStore((s) => (o ? s.rules[o.sym] : undefined));

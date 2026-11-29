@@ -97,6 +97,40 @@ def test_rest_order_matches_stream_order_shape():
     assert rest["close_position"] is True and rest["stop_price"] == 70000.0 and rest["activation_price"] is None
 
 
+def test_algo_update_normalization():
+    event = {
+        "e": "ALGO_UPDATE", "T": 1750515742297, "E": 1750515742303,
+        "o": {
+            "caid": "Q5xaq5EGKgXXa0fD7fs0Ip", "aid": 2148719, "at": "CONDITIONAL", "o": "TAKE_PROFIT", "s": "BNBUSDT",
+            "S": "SELL", "ps": "BOTH", "f": "GTC", "q": "0.01", "X": "CANCELED", "ai": "", "ap": "0", "aq": "0",
+            "act": "0", "tp": "750", "p": "750", "V": "EXPIRE_MAKER", "wt": "CONTRACT_PRICE", "pm": "NONE",
+            "cp": False, "pP": False, "R": False, "tt": 0, "gtd": 0, "rm": "Reduce Only reject",
+        },
+    }
+    msg = normalize_user_event(event)
+    assert msg["type"] == "algo_update" and msg["execution_type"] == "CANCELED" and msg["final"] is True
+    assert msg["reason"] == "Reduce Only reject" and msg["triggered_order_id"] is None
+    o = msg["order"]
+    assert o["order_id"] == 2148719 and o["algo_id"] == 2148719 and o["is_algo"] is True
+    assert o["order_type"] == "TAKE_PROFIT" and o["stop_price"] == 750 and o["price"] == 750
+    assert o["client_order_id"] == "Q5xaq5EGKgXXa0fD7fs0Ip" and o["working_type"] == "CONTRACT_PRICE"
+
+    live = normalize_user_event({**event, "o": {**event["o"], "X": "TRIGGERED", "ai": "8886774", "rm": ""}})
+    assert live["final"] is True and live["triggered_order_id"] == "8886774" and live["reason"] is None
+    assert normalize_user_event({**event, "o": {**event["o"], "X": "NEW"}})["final"] is False
+
+
+def test_algo_rest_order_is_flagged_in_snapshot_shape():
+    from app.binance.algo import algo_to_order
+
+    row = {"algoId": 9, "clientAlgoId": "c", "orderType": "STOP_MARKET", "symbol": "BTCUSDT", "side": "SELL",
+           "positionSide": "BOTH", "quantity": "0", "algoStatus": "NEW", "triggerPrice": "60000", "price": "0",
+           "workingType": "MARK_PRICE", "closePosition": True, "createTime": 5, "updateTime": 6}
+    rest = normalize_rest_order(algo_to_order(row))
+    assert rest["is_algo"] is True and rest["algo_id"] == 9 and rest["order_id"] == 9
+    assert rest["stop_price"] == 60000 and rest["close_position"] is True and rest["status"] == "NEW"
+
+
 def test_backoff_grows_caps_and_resets():
     b = Backoff(base=1.0, cap=8.0, rng=lambda: 1.0)  # rng=1 -> upper bound of the jitter window
     assert [b.next_delay() for _ in range(5)] == [1.0, 2.0, 4.0, 8.0, 8.0]

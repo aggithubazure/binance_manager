@@ -83,8 +83,20 @@ class OrderCreate(SymbolModel):
 
 class OrderAmend(SymbolModel):
     side: Side
-    quantity: Decimal = Field(gt=0)
-    price: Decimal = Field(gt=0)
+    quantity: Decimal | None = Field(default=None, gt=0)
+    price: Decimal | None = Field(default=None, gt=0)
+    # Algo (conditional) orders cannot be PUT: the service cancels and re-places them with these values.
+    is_algo: bool = False
+    stop_price: Decimal | None = Field(default=None, gt=0)
+    callback_rate: Decimal | None = Field(default=None, ge=Decimal("0.1"), le=5)
+    activation_price: Decimal | None = Field(default=None, gt=0)
+    working_type: WorkingType | None = None
+
+    @model_validator(mode="after")
+    def _check_amend(self):
+        if not self.is_algo and (self.quantity is None or self.price is None):
+            raise ValueError("Sửa lệnh LIMIT cần cả quantity và price")
+        return self
 
 
 class LeverageRequest(SymbolModel):
@@ -162,6 +174,7 @@ class AttachedOrderOut(BaseModel):
     type: str
     stop_price: float
     working_type: str | None = None
+    is_algo: bool = False
 
 
 class PositionOut(BaseModel):

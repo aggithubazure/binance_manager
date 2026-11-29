@@ -215,6 +215,8 @@ export interface Order {
   callback: number;
   activation: number;
   status: string;
+  /** Algo (conditional) order: `id` is the algoId, cancelled/amended through the Algo Order API. */
+  isAlgo?: boolean;
 }
 
 export interface ToastItem {

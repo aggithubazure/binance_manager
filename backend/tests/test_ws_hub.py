@@ -11,7 +11,7 @@ import respx
 from app.binance.client import BinanceFuturesClient
 from app.ws.client import CLOSE_FORBIDDEN, HubClient
 from app.ws.hub import CLOSE_BINANCE_AUTH, Hub
-from tests.test_futures_api import err, open_order, position
+from tests.test_futures_api import algo_open, err, open_order, position
 from tests.test_ws_unit import ACCOUNT_UPDATE, MARK_FRAME, ORDER_TRADE_UPDATE
 from tests.conftest import make_settings
 
@@ -147,8 +147,11 @@ async def make_env(tmp_path, *, hub_kwargs=None, **overrides):
                 return_value=httpx.Response(200, json=[position(), position("ETHUSDT", amt="0")])
             )
             router.get(url__regex=r".*/fapi/v1/openOrders").mock(
+                return_value=httpx.Response(200, json=[open_order(11, "LIMIT", close=False)])
+            )
+            router.get(url__regex=r".*/fapi/v1/openAlgoOrders").mock(
                 return_value=httpx.Response(
-                    200, json=[open_order(11, "STOP_MARKET"), open_order(12, "TAKE_PROFIT_MARKET", stop="80000")]
+                    200, json=[algo_open(21, "STOP_MARKET"), algo_open(22, "TAKE_PROFIT_MARKET", trigger="80000")]
                 )
             )
 
@@ -200,9 +203,11 @@ async def test_snapshot_contains_balance_positions_and_orders(tmp_path):
         assert snap["type"] == "snapshot" and snap["reason"] == "connect" and snap["account_id"] == str(acct.id)
         assert snap["balance"]["wallet_balance"] == 1000 and snap["balance"]["can_trade"] is True
         assert [p["symbol"] for p in snap["positions"]] == ["BTCUSDT"]
-        assert snap["positions"][0]["stop_loss"]["order_id"] == 11
-        assert snap["positions"][0]["take_profit"]["order_id"] == 12
-        assert [o["order_id"] for o in snap["open_orders"]] == [11, 12]
+        assert snap["positions"][0]["stop_loss"]["order_id"] == 21
+        assert snap["positions"][0]["take_profit"]["order_id"] == 22
+        assert [o["order_id"] for o in snap["open_orders"]] == [11, 21, 22]
+        assert [o.get("is_algo") for o in snap["open_orders"]] == [None, True, True]
+        assert snap["open_orders"][1]["algo_id"] == 21 and snap["open_orders"][1]["stop_price"] == 70000
         assert "SECRET" not in json.dumps(snap) and "KEY" not in json.dumps(snap).replace("KEY_", "")
 
 

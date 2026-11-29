@@ -154,9 +154,12 @@ async def amend_order(order_id: int, body: s.OrderAmend, svc: FuturesService = W
 
 @router.delete("/orders/{order_id}")
 async def cancel_order(
-    order_id: int, symbol: str = Query(pattern=s.SYMBOL_PATTERN), svc: FuturesService = Writer
+    order_id: int,
+    symbol: str = Query(pattern=s.SYMBOL_PATTERN),
+    is_algo: bool = Query(False, description="True for conditional (algo) orders: order_id is the algoId"),
+    svc: FuturesService = Writer,
 ) -> dict[str, Any]:
-    return await svc.cancel_order(symbol.upper(), order_id)
+    return await svc.cancel_order(symbol.upper(), order_id, is_algo)
 
 
 @router.delete("/orders")

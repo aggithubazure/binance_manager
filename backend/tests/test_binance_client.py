@@ -91,6 +91,24 @@ async def test_timestamp_error_is_raised_if_retry_also_fails(http):
 
 
 @respx.mock
+async def test_algo_order_endpoints(http):
+    post = respx.post(f"{BASE}/fapi/v1/algoOrder").mock(return_value=httpx.Response(200, json={"algoId": 1}))
+    delete = respx.delete(f"{BASE}/fapi/v1/algoOrder").mock(return_value=httpx.Response(200, json={"algoId": 1}))
+    delete_all = respx.delete(f"{BASE}/fapi/v1/algoOpenOrders").mock(return_value=httpx.Response(200, json={"code": 200}))
+    opened = respx.get(f"{BASE}/fapi/v1/openAlgoOrders").mock(return_value=httpx.Response(200, json=[]))
+    c = make(http)
+    await c.new_algo_order({"symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET", "triggerPrice": "1"})
+    await c.cancel_algo_order(1)
+    await c.cancel_all_algo_orders("BTCUSDT")
+    await c.get_open_algo_orders("BTCUSDT")
+    sent = query_of(post.calls.last.request)
+    assert sent["algoType"] == "CONDITIONAL" and sent["triggerPrice"] == "1" and "signature" in sent
+    assert query_of(delete.calls.last.request)["algoId"] == "1"
+    assert query_of(delete_all.calls.last.request)["symbol"] == "BTCUSDT"
+    assert query_of(opened.calls.last.request)["symbol"] == "BTCUSDT"
+
+
+@respx.mock
 @pytest.mark.parametrize(
     "code,fragment",
     [
@@ -99,6 +117,7 @@ async def test_timestamp_error_is_raised_if_retry_also_fails(http):
         (-4164, "notional"),
         (-2015, "whitelist"),
         (-4046, "không cần thay đổi"),
+        (-4120, "Algo Order API"),
     ],
 )
 async def test_binance_error_parsed_and_translated(http, code, fragment):

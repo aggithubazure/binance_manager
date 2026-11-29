@@ -30,12 +30,44 @@ def err(code: int, msg: str = "Binance says no", status: int = 400) -> httpx.Res
 
 
 @pytest.fixture
-def binance():
+def algo_ids():
+    counter = itertools.count(5000)
+
+    def responder(request: httpx.Request) -> httpx.Response:
+        p = q(request)
+        return httpx.Response(
+            200,
+            json={
+                "algoId": next(counter),
+                "clientAlgoId": p.get("clientAlgoId", "cid"),
+                "algoType": p.get("algoType"),
+                "orderType": p.get("type"),
+                "symbol": p.get("symbol"),
+                "side": p.get("side"),
+                "positionSide": p.get("positionSide", "BOTH"),
+                "quantity": p.get("quantity", "0"),
+                "algoStatus": "NEW",
+                "triggerPrice": p.get("triggerPrice", "0"),
+                "price": p.get("price", "0"),
+                "workingType": p.get("workingType", "CONTRACT_PRICE"),
+                "closePosition": p.get("closePosition") == "true",
+                "reduceOnly": p.get("reduceOnly") == "true",
+            },
+        )
+
+    return responder
+
+
+@pytest.fixture
+def binance(algo_ids):
     with respx.mock(assert_all_called=False) as router:
         router.get(f"{BASE}/fapi/v1/exchangeInfo").mock(return_value=httpx.Response(200, json=EXCHANGE_INFO))
         router.get(f"{BASE}/fapi/v1/premiumIndex").mock(
             return_value=httpx.Response(200, json={"symbol": "BTCUSDT", "markPrice": "65000.50"})
         )
+        # Conditional orders live on the Algo Order API; default to "none open" and echo placed orders.
+        router.get(f"{BASE}/fapi/v1/openAlgoOrders").mock(return_value=httpx.Response(200, json=[]))
+        router.post(f"{BASE}/fapi/v1/algoOrder").mock(side_effect=algo_ids)
         yield router
 
 
@@ -108,6 +140,31 @@ def open_order(order_id, order_type, side="SELL", stop="70000", close=True, symb
         "positionSide": ps,
         "workingType": "MARK_PRICE",
         "status": "NEW",
+    }
+
+
+def algo_open(algo_id, order_type, side="SELL", trigger="70000", close=True, symbol="BTCUSDT", ps="BOTH", **extra):
+    """A row of GET /fapi/v1/openAlgoOrders."""
+    return {
+        "algoId": algo_id,
+        "clientAlgoId": f"c{algo_id}",
+        "algoType": "CONDITIONAL",
+        "orderType": order_type,
+        "symbol": symbol,
+        "side": side,
+        "positionSide": ps,
+        "quantity": "0" if close else "0.01",
+        "algoStatus": "NEW",
+        "triggerPrice": trigger,
+        "price": "0",
+        "workingType": "MARK_PRICE",
+        "closePosition": close,
+        "reduceOnly": False,
+        "priceProtect": False,
+        "timeInForce": "GTC",
+        "createTime": 1700000000000,
+        "updateTime": 1700000000000,
+        **extra,
     }
 
 
@@ -267,13 +324,15 @@ async def test_positions_filter_zero_and_attach_tpsl(client, auth_headers, acct,
         )
     )
     binance.get(f"{BASE}/fapi/v1/openOrders").mock(
+        return_value=httpx.Response(200, json=[open_order(3, "STOP_MARKET", stop="1", close=False)])
+    )
+    binance.get(f"{BASE}/fapi/v1/openAlgoOrders").mock(
         return_value=httpx.Response(
             200,
             json=[
-                open_order(1, "TAKE_PROFIT_MARKET", stop="70000"),
-                open_order(2, "STOP_MARKET", stop="60000"),
-                open_order(3, "STOP_MARKET", stop="1", close=False),
-                open_order(4, "STOP_MARKET", stop="120", side="BUY", symbol="SOLUSDT"),
+                algo_open(1, "TAKE_PROFIT_MARKET", trigger="70000"),
+                algo_open(2, "STOP_MARKET", trigger="60000"),
+                algo_open(4, "STOP_MARKET", trigger="120", side="BUY", symbol="SOLUSDT"),
             ],
         )
     )
@@ -284,10 +343,37 @@ async def test_positions_filter_zero_and_attach_tpsl(client, auth_headers, acct,
     btc, sol = body["BTCUSDT"], body["SOLUSDT"]
     assert btc["side"] == "LONG" and btc["size"] == 0.01 and btc["leverage"] == 10
     assert btc["take_profit"]["stop_price"] == 70000 and btc["take_profit"]["order_id"] == 1
+    assert btc["take_profit"]["is_algo"] is True
     assert btc["stop_loss"]["stop_price"] == 60000 and btc["stop_loss"]["order_id"] == 2
     assert btc["roe_percent"] == pytest.approx(10 / 65 * 100, rel=1e-3)
     assert sol["side"] == "SHORT" and sol["size"] == 3
     assert sol["take_profit"] is None and sol["stop_loss"]["order_id"] == 4
+
+
+async def test_open_orders_merge_regular_and_algo_orders(client, auth_headers, acct, binance):
+    route = binance.get(f"{BASE}/fapi/v1/openOrders").mock(
+        return_value=httpx.Response(200, json=[open_order(9, "LIMIT", close=False)])
+    )
+    algo_route = binance.get(f"{BASE}/fapi/v1/openAlgoOrders").mock(
+        return_value=httpx.Response(200, json=[algo_open(77, "STOP_MARKET", trigger="64000")])
+    )
+    resp = await client.get(url(acct, "/open-orders?symbol=btcusdt"), headers=auth_headers)
+    assert resp.status_code == 200
+    by_id = {o["orderId"]: o for o in resp.json()}
+    assert set(by_id) == {9, 77}
+    assert by_id[77]["isAlgo"] is True and by_id[77]["algoId"] == 77 and by_id[77]["type"] == "STOP_MARKET"
+    assert by_id[77]["stopPrice"] == "64000" and by_id[77]["status"] == "NEW" and by_id[77]["closePosition"] is True
+    assert "isAlgo" not in by_id[9]
+    assert q(route.calls.last.request)["symbol"] == "BTCUSDT" and q(algo_route.calls.last.request)["symbol"] == "BTCUSDT"
+
+
+async def test_open_orders_survive_algo_endpoint_failure(client, auth_headers, acct, binance):
+    binance.get(f"{BASE}/fapi/v1/openOrders").mock(
+        return_value=httpx.Response(200, json=[open_order(9, "LIMIT", close=False)])
+    )
+    binance.get(f"{BASE}/fapi/v1/openAlgoOrders").mock(return_value=err(-1000, "boom", 500))
+    resp = await client.get(url(acct, "/open-orders"), headers=auth_headers)
+    assert resp.status_code == 200 and [o["orderId"] for o in resp.json()] == [9]
 
 
 async def test_open_orders_passthrough_with_symbol_filter(client, auth_headers, acct, binance):
@@ -456,30 +542,35 @@ async def test_limit_order_rounds_price_and_quantity(client, auth_headers, acct,
     "extra,expected",
     [
         ({"type": "STOP_MARKET", "stop_price": "64000.07", "working_type": "CONTRACT_PRICE"},
-         {"type": "STOP_MARKET", "stopPrice": "64000", "workingType": "CONTRACT_PRICE"}),
-        ({"type": "TAKE_PROFIT_MARKET", "stop_price": "70000"}, {"type": "TAKE_PROFIT_MARKET", "stopPrice": "70000"}),
+         {"type": "STOP_MARKET", "triggerPrice": "64000", "workingType": "CONTRACT_PRICE"}),
+        ({"type": "TAKE_PROFIT_MARKET", "stop_price": "70000"}, {"type": "TAKE_PROFIT_MARKET", "triggerPrice": "70000"}),
         ({"type": "STOP", "stop_price": "66000", "price": "66010"},
-         {"type": "STOP", "stopPrice": "66000", "price": "66010", "timeInForce": "GTC"}),
+         {"type": "STOP", "triggerPrice": "66000", "price": "66010", "timeInForce": "GTC"}),
         ({"type": "TAKE_PROFIT", "stop_price": "70000", "price": "69990"}, {"type": "TAKE_PROFIT"}),
         ({"type": "TRAILING_STOP_MARKET", "callback_rate": "1.5", "activation_price": "66000.09"},
-         {"type": "TRAILING_STOP_MARKET", "callbackRate": "1.5", "activationPrice": "66000"}),
+         {"type": "TRAILING_STOP_MARKET", "callbackRate": "1.5", "activatePrice": "66000"}),
     ],
 )
-async def test_conditional_order_types(client, auth_headers, acct, binance, order_ids, extra, expected):
-    route = binance.post(f"{BASE}/fapi/v1/order").mock(side_effect=order_ids)
+async def test_conditional_order_types(client, auth_headers, acct, binance, algo_ids, extra, expected):
+    algo = binance.post(f"{BASE}/fapi/v1/algoOrder").mock(side_effect=algo_ids)
+    regular = binance.post(f"{BASE}/fapi/v1/order").mock(return_value=err(-4120, "use algo"))
     resp = await client.post(
         url(acct, "/orders"),
         json={"symbol": "BTCUSDT", "side": "SELL", "quantity": "0.01", "position_side": "BOTH", **extra},
         headers=auth_headers,
     )
     assert resp.status_code == 201, resp.text
-    p = q(route.calls.last.request)
+    assert regular.call_count == 0  # POST /fapi/v1/order rejects conditional types with -4120
+    p = q(algo.calls.last.request)
+    assert p["algoType"] == "CONDITIONAL" and "stopPrice" not in p and "newOrderRespType" not in p
     for key, value in expected.items():
         assert p[key] == value
+    body = resp.json()["order"]
+    assert body["isAlgo"] is True and body["algoId"] == body["orderId"] and body["type"] == extra["type"]
 
 
-async def test_close_position_order_sends_no_quantity(client, auth_headers, acct, binance, order_ids):
-    route = binance.post(f"{BASE}/fapi/v1/order").mock(side_effect=order_ids)
+async def test_close_position_order_sends_no_quantity(client, auth_headers, acct, binance, algo_ids):
+    route = binance.post(f"{BASE}/fapi/v1/algoOrder").mock(side_effect=algo_ids)
     resp = await client.post(
         url(acct, "/orders"),
         json={"symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET", "stop_price": "60000", "close_position": True},
@@ -488,6 +579,7 @@ async def test_close_position_order_sends_no_quantity(client, auth_headers, acct
     assert resp.status_code == 201, resp.text
     p = q(route.calls.last.request)
     assert p["closePosition"] == "true" and "quantity" not in p and "reduceOnly" not in p
+    assert p["triggerPrice"] == "60000"
 
 
 async def test_reduce_only_order_skips_notional_check(client, auth_headers, acct, binance, order_ids):
@@ -501,8 +593,9 @@ async def test_reduce_only_order_skips_notional_check(client, auth_headers, acct
     assert q(route.calls.last.request)["reduceOnly"] == "true"
 
 
-async def test_order_with_attached_tp_and_sl(client, auth_headers, acct, binance, app, order_ids):
+async def test_order_with_attached_tp_and_sl(client, auth_headers, acct, binance, app, order_ids, algo_ids):
     route = binance.post(f"{BASE}/fapi/v1/order").mock(side_effect=order_ids)
+    algo = binance.post(f"{BASE}/fapi/v1/algoOrder").mock(side_effect=algo_ids)
     resp = await client.post(
         url(acct, "/orders"),
         json={
@@ -519,27 +612,31 @@ async def test_order_with_attached_tp_and_sl(client, auth_headers, acct, binance
     )
     assert resp.status_code == 201, resp.text
     body = resp.json()
-    assert route.call_count == 3
-    main, tp, sl = (q(c.request) for c in route.calls)
+    assert route.call_count == 1 and algo.call_count == 2
+    main = q(route.calls.last.request)
+    tp, sl = (q(c.request) for c in algo.calls)
     assert main["type"] == "LIMIT"
-    assert tp["type"] == "TAKE_PROFIT_MARKET" and tp["side"] == "SELL" and tp["stopPrice"] == "70000.5"
+    assert tp["type"] == "TAKE_PROFIT_MARKET" and tp["side"] == "SELL" and tp["triggerPrice"] == "70000.5"
+    assert tp["algoType"] == "CONDITIONAL" and "stopPrice" not in tp
     assert tp["closePosition"] == "true" and tp["positionSide"] == "LONG" and tp["workingType"] == "MARK_PRICE"
     assert "quantity" not in tp
-    assert sl["type"] == "STOP_MARKET" and sl["stopPrice"] == "60000" and sl["workingType"] == "CONTRACT_PRICE"
-    assert body["take_profit"]["orderId"] == 1001 and body["stop_loss"]["orderId"] == 1002
+    assert sl["type"] == "STOP_MARKET" and sl["triggerPrice"] == "60000" and sl["workingType"] == "CONTRACT_PRICE"
+    assert body["take_profit"]["orderId"] == 5000 and body["stop_loss"]["orderId"] == 5001
+    assert body["take_profit"]["isAlgo"] is True
     assert body["take_profit_error"] is None and body["stop_loss_error"] is None
     rows = await audits(app, "ORDER_CREATE")
     assert len(rows) == 3 and all(r.status == "success" for r in rows)
     assert_no_secrets(rows)
 
 
-async def test_attached_leg_failure_does_not_fail_main_order(client, auth_headers, acct, binance, app, order_ids):
+async def test_attached_leg_failure_does_not_fail_main_order(client, auth_headers, acct, binance, app, order_ids, algo_ids):
     def handler(request):
         if q(request)["type"] == "STOP_MARKET":
             return err(-2021, "Order would immediately trigger.")
-        return order_ids(request)
+        return algo_ids(request)
 
-    binance.post(f"{BASE}/fapi/v1/order").mock(side_effect=handler)
+    binance.post(f"{BASE}/fapi/v1/order").mock(side_effect=order_ids)
+    binance.post(f"{BASE}/fapi/v1/algoOrder").mock(side_effect=handler)
     resp = await client.post(
         url(acct, "/orders"),
         json={
@@ -681,8 +778,12 @@ async def test_amend_cancel_and_cancel_all(client, auth_headers, acct, binance, 
     all_route = binance.delete(f"{BASE}/fapi/v1/allOpenOrders").mock(
         return_value=httpx.Response(200, json={"code": 200, "msg": "The operation of cancel all open order is done."})
     )
+    all_algo = binance.delete(f"{BASE}/fapi/v1/algoOpenOrders").mock(
+        return_value=httpx.Response(200, json={"code": 200, "msg": "success"})
+    )
     resp = await client.delete(url(acct, "/orders?symbol=BTCUSDT"), headers=auth_headers)
     assert resp.status_code == 200 and q(all_route.calls.last.request)["symbol"] == "BTCUSDT"
+    assert q(all_algo.calls.last.request)["symbol"] == "BTCUSDT"  # conditional orders are cancelled too
     assert (await client.delete(url(acct, "/orders"), headers=auth_headers)).status_code == 422
 
     delete.mock(return_value=err(-2011, "Unknown order sent."))
@@ -695,36 +796,131 @@ async def test_amend_cancel_and_cancel_all(client, auth_headers, acct, binance, 
     assert [r.status for r in await audits(app, "ORDER_CANCEL")] == ["success", "failed"]
 
 
+async def test_cancel_algo_order_uses_algo_endpoint(client, auth_headers, acct, binance, app):
+    regular = binance.delete(f"{BASE}/fapi/v1/order").mock(return_value=err(-2011))
+    algo = binance.delete(f"{BASE}/fapi/v1/algoOrder").mock(
+        return_value=httpx.Response(200, json={"algoId": 77, "clientAlgoId": "c77", "code": "200", "msg": "success"})
+    )
+    resp = await client.delete(url(acct, "/orders/77?symbol=BTCUSDT&is_algo=true"), headers=auth_headers)
+    assert resp.status_code == 200 and resp.json()["algoId"] == 77
+    assert q(algo.calls.last.request)["algoId"] == "77" and regular.call_count == 0
+    row = (await audits(app, "ORDER_CANCEL"))[0]
+    assert row.status == "success" and row.payload_json["is_algo"] is True
+
+
+@pytest.fixture
+def algo_amend_env(binance, algo_ids):
+    """Existing STOP_MARKET algo order 77 (long position SL); records cancel/place sequence."""
+    log: list[tuple[str, str]] = []
+    row = algo_open(77, "STOP_MARKET", trigger="60000", close=False, quantity="0.01", reduceOnly=True)
+    binance.get(f"{BASE}/fapi/v1/algoOrder").mock(return_value=httpx.Response(200, json=row))
+
+    def cancel(request):
+        log.append(("cancel", q(request)["algoId"]))
+        return httpx.Response(200, json={"algoId": 77, "code": "200", "msg": "success"})
+
+    def place(request):
+        log.append(("place", q(request)["triggerPrice"]))
+        return algo_ids(request)
+
+    binance.delete(f"{BASE}/fapi/v1/algoOrder").mock(side_effect=cancel)
+    binance.post(f"{BASE}/fapi/v1/algoOrder").mock(side_effect=place)
+    return log
+
+
+async def test_amend_algo_order_cancels_then_replaces(client, auth_headers, acct, binance, app, algo_amend_env):
+    resp = await client.put(
+        url(acct, "/orders/77"),
+        json={"symbol": "BTCUSDT", "side": "SELL", "is_algo": True, "stop_price": "59000.07", "quantity": "0.0123"},
+        headers=auth_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    assert algo_amend_env == [("cancel", "77"), ("place", "59000")]
+    placed = q([c for c in binance.calls if c.request.method == "POST"][-1].request)
+    assert placed["type"] == "STOP_MARKET" and placed["quantity"] == "0.012" and placed["reduceOnly"] == "true"
+    assert placed["algoType"] == "CONDITIONAL" and placed["side"] == "SELL"
+    body = resp.json()
+    assert body["isAlgo"] is True and body["orderId"] == 5000 and body["stopPrice"] == "59000"
+    row = (await audits(app, "ORDER_AMEND"))[0]
+    assert row.status == "success"
+    assert_no_secrets([row])
+
+
+async def test_amend_algo_order_restores_old_one_when_replace_fails(client, auth_headers, acct, binance, app, algo_amend_env, algo_ids):
+    calls = {"n": 0}
+
+    def place(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return err(-2021, "Order would immediately trigger.")
+        algo_amend_env.append(("restore", q(request)["triggerPrice"]))
+        return algo_ids(request)
+
+    binance.post(f"{BASE}/fapi/v1/algoOrder").mock(side_effect=place)
+    resp = await client.put(
+        url(acct, "/orders/77"),
+        json={"symbol": "BTCUSDT", "side": "SELL", "is_algo": True, "stop_price": "59000"},
+        headers=auth_headers,
+    )
+    assert resp.status_code == 422, resp.text
+    body = resp.json()
+    assert body["code"] == "ALGO_REPLACE_FAILED" and "Đã khôi phục lệnh cũ" in body["detail"]
+    assert "kích hoạt" in body["detail"]
+    assert algo_amend_env == [("cancel", "77"), ("restore", "60000")]
+    row = (await audits(app, "ORDER_AMEND"))[0]
+    assert row.status == "failed" and row.payload_json["restored"] is True
+
+
+async def test_amend_algo_order_reports_when_restore_also_fails(client, auth_headers, acct, binance, app, algo_amend_env):
+    binance.post(f"{BASE}/fapi/v1/algoOrder").mock(return_value=err(-2021, "would trigger"))
+    resp = await client.put(
+        url(acct, "/orders/77"),
+        json={"symbol": "BTCUSDT", "side": "SELL", "is_algo": True, "stop_price": "59000"},
+        headers=auth_headers,
+    )
+    assert resp.status_code == 422 and "KHÔNG khôi phục" in resp.json()["detail"]
+    assert (await audits(app, "ORDER_AMEND"))[0].payload_json["restored"] is False
+
+
+async def test_amend_limit_order_still_requires_price_and_quantity(client, auth_headers, acct, binance):
+    resp = await client.put(
+        url(acct, "/orders/55"), json={"symbol": "BTCUSDT", "side": "BUY", "quantity": "0.003"}, headers=auth_headers
+    )
+    assert resp.status_code == 422
+
+
 # --- TP/SL replacement ----------------------------------------------------------------
 
 
 @pytest.fixture
-def tpsl_env(binance, order_ids):
-    """Open BTC long with an existing TP (id 11) and SL (id 12), plus unrelated orders."""
+def tpsl_env(binance, algo_ids):
+    """Open BTC long with an existing TP (algo 11) and SL (algo 12), plus unrelated orders."""
     log: list[tuple[str, str]] = []
     binance.get(f"{BASE}/fapi/v2/positionRisk").mock(return_value=httpx.Response(200, json=[position()]))
     binance.get(f"{BASE}/fapi/v1/openOrders").mock(
+        return_value=httpx.Response(200, json=[open_order(13, "LIMIT", side="SELL", stop="0", close=False)])
+    )
+    binance.get(f"{BASE}/fapi/v1/openAlgoOrders").mock(
         return_value=httpx.Response(
             200,
             json=[
-                open_order(11, "TAKE_PROFIT_MARKET", stop="70000"),
-                open_order(12, "STOP_MARKET", stop="60000"),
-                open_order(13, "LIMIT", side="SELL", stop="0", close=False),
-                open_order(14, "TAKE_PROFIT_MARKET", stop="3000", symbol="ETHUSDT"),
+                algo_open(11, "TAKE_PROFIT_MARKET", trigger="70000"),
+                algo_open(12, "STOP_MARKET", trigger="60000"),
+                algo_open(14, "TAKE_PROFIT_MARKET", trigger="3000", symbol="ETHUSDT"),
             ],
         )
     )
 
     def cancel(request):
-        log.append(("cancel", q(request)["orderId"]))
-        return httpx.Response(200, json={"orderId": int(q(request)["orderId"]), "status": "CANCELED"})
+        log.append(("cancel", q(request)["algoId"]))
+        return httpx.Response(200, json={"algoId": int(q(request)["algoId"]), "code": "200", "msg": "success"})
 
     def place(request):
         log.append(("place", q(request)["type"]))
-        return order_ids(request)
+        return algo_ids(request)
 
-    binance.delete(f"{BASE}/fapi/v1/order").mock(side_effect=cancel)
-    binance.post(f"{BASE}/fapi/v1/order").mock(side_effect=place)
+    binance.delete(f"{BASE}/fapi/v1/algoOrder").mock(side_effect=cancel)
+    binance.post(f"{BASE}/fapi/v1/algoOrder").mock(side_effect=place)
     return log
 
 
@@ -757,7 +953,7 @@ async def test_tpsl_replace_both_with_working_type(client, auth_headers, acct, b
     assert tpsl_env[:2] == [("cancel", "11"), ("cancel", "12")]
     assert [e[0] for e in tpsl_env[2:]] == ["place", "place"]
     new_orders = [q(c.request) for c in binance.calls if c.request.method == "POST"]
-    assert {o["type"]: o["stopPrice"] for o in new_orders} == {"TAKE_PROFIT_MARKET": "72000", "STOP_MARKET": "59000"}
+    assert {o["type"]: o["triggerPrice"] for o in new_orders} == {"TAKE_PROFIT_MARKET": "72000", "STOP_MARKET": "59000"}
     assert {o["type"]: o["workingType"] for o in new_orders} == {
         "TAKE_PROFIT_MARKET": "CONTRACT_PRICE",
         "STOP_MARKET": "MARK_PRICE",
@@ -773,12 +969,12 @@ async def test_tpsl_can_only_cancel(client, auth_headers, acct, tpsl_env, binanc
     assert resp.json()["take_profit"] is None and resp.json()["stop_loss"] is None
 
 
-async def test_tpsl_sends_expected_new_order_params(client, auth_headers, acct, binance, order_ids):
+async def test_tpsl_sends_expected_new_order_params(client, auth_headers, acct, binance, algo_ids):
     binance.get(f"{BASE}/fapi/v2/positionRisk").mock(
         return_value=httpx.Response(200, json=[position(amt="-0.5", side="SHORT", mark="65000")])
     )
     binance.get(f"{BASE}/fapi/v1/openOrders").mock(return_value=httpx.Response(200, json=[]))
-    route = binance.post(f"{BASE}/fapi/v1/order").mock(side_effect=order_ids)
+    route = binance.post(f"{BASE}/fapi/v1/algoOrder").mock(side_effect=algo_ids)
     resp = await client.post(
         url(acct, "/positions/tpsl"),
         json={
@@ -790,9 +986,10 @@ async def test_tpsl_sends_expected_new_order_params(client, auth_headers, acct, 
     )
     assert resp.status_code == 200, resp.text
     tp, sl = (q(c.request) for c in route.calls)
+    assert tp["algoType"] == "CONDITIONAL"
     assert tp["side"] == "BUY" and tp["type"] == "TAKE_PROFIT_MARKET" and tp["closePosition"] == "true"
     assert tp["workingType"] == "CONTRACT_PRICE" and tp["positionSide"] == "SHORT" and "quantity" not in tp
-    assert sl["type"] == "STOP_MARKET" and sl["workingType"] == "MARK_PRICE" and sl["stopPrice"] == "70000"
+    assert sl["type"] == "STOP_MARKET" and sl["workingType"] == "MARK_PRICE" and sl["triggerPrice"] == "70000"
 
 
 async def test_tpsl_wrong_direction_changes_nothing(client, auth_headers, acct, tpsl_env):
@@ -817,7 +1014,7 @@ async def test_tpsl_without_position_or_action(client, auth_headers, acct, binan
 
 
 async def test_tpsl_failure_after_cancel_is_audited_with_progress(client, auth_headers, acct, binance, app, tpsl_env):
-    binance.post(f"{BASE}/fapi/v1/order").mock(return_value=err(-2021, "would trigger"))
+    binance.post(f"{BASE}/fapi/v1/algoOrder").mock(return_value=err(-2021, "would trigger"))
     resp = await client.post(
         url(acct, "/positions/tpsl"),
         json={"symbol": "BTCUSDT", "take_profit": {"stop_price": "71000"}},
