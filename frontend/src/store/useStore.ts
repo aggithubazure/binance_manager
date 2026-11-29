@@ -7,6 +7,7 @@ import { fromApiPosition, fromRestOrder, fromWsOrder, mergeAccountPosition, ORDE
 import type { Marks } from "@/lib/calc";
 import { dstr, fmt, num } from "@/lib/utils";
 import { checkTpSl, pendingKey, PENDING_MIN_AGE_MS, readPending, roiToPrice, writePending } from "@/lib/tpsl";
+import { parseRecent, pushRecent } from "@/lib/symbols";
 import { DEFAULT_NOTIFY, OrderNotifier, playTone, readNotify, requestDesktopPermission, showDesktop, writeNotify, type NotifySettings } from "@/lib/notify";
 import type {
   ApiAccount,
@@ -67,6 +68,7 @@ interface State {
   authed: boolean | null; // null = restoring session
   view: View;
   sym: string;
+  recent: string[];
   tab: "positions" | "orders" | "cond";
   hist: "orders" | "trades" | "funding";
   range: 7 | 30 | 90;
@@ -109,6 +111,7 @@ interface State {
 
   setView: (v: View) => void;
   setSym: (s: string) => void;
+  openChart: (s: string) => void;
   setTab: (t: State["tab"]) => void;
   setHist: (t: State["hist"]) => void;
   setRange: (r: State["range"]) => void;
@@ -486,6 +489,7 @@ export const useStore = create<State>()(
       authed: null,
       view: "terminal",
       sym: "BTCUSDT",
+      recent: [],
       tab: "positions",
       hist: "orders",
       range: 30,
@@ -539,6 +543,7 @@ export const useStore = create<State>()(
         });
         const savedSym = ls.get("sym");
         if (savedSym) set({ sym: savedSym });
+        set({ recent: parseRecent(ls.get("recentSyms")) });
         set({ pending: readPending(), notify: readNotify() });
         const ok = await api.restoreSession();
         set({ authed: ok });
@@ -597,9 +602,16 @@ export const useStore = create<State>()(
       },
 
       setView: (v) => set({ view: v }),
+      openChart: (sym) => {
+        set({ view: "terminal" });
+        get().setSym(sym);
+        if (typeof document !== "undefined") requestAnimationFrame(() => document.querySelector("[data-od-id='chart-area']")?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+      },
       setSym: (sym) => {
-        set({ sym });
+        const recent = pushRecent(get().recent, sym);
+        set({ sym, recent });
         ls.set("sym", sym);
+        ls.set("recentSyms", JSON.stringify(recent));
         syncSymbols();
         void get().refreshTicker();
         void loadSymbolConfig(sym);

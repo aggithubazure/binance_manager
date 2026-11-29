@@ -5,6 +5,7 @@ import { futuresApi } from "@/lib/api";
 import { useActiveAccount, useStore } from "@/store/useStore";
 import { clr, cn, fmt, sg } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
+import { SymLink } from "@/components/terminal/sym-link";
 import { mask } from "@/components/layout/topbar";
 
 type Row = Record<string, unknown>;
@@ -72,17 +73,17 @@ export function HistoryPage() {
           const px = num(o.avgPrice) || num(o.price) || num(o.stopPrice);
           const st = String(o.status);
           const qty = num(o.executedQty) || num(o.origQty);
-          return [when(o.time), <b key="s">{String(o.symbol)}</b>, TYPE[String(o.type)] ?? String(o.type), side(o.side), px ? fmt(px, rules[String(o.symbol)]?.price_precision ?? 2) : "—", <span key="a">{fmt(qty, 3)}<span className="sub">{px ? `≈ ${fmt(qty * px)} USDT` : "—"}</span></span>, <Badge key="b" tone={st === "FILLED" ? "up" : "default"}>{STATUS[st] ?? st}</Badge>];
+          return [when(o.time), <SymLink key="s" sym={String(o.symbol)} />, TYPE[String(o.type)] ?? String(o.type), side(o.side), px ? fmt(px, rules[String(o.symbol)]?.price_precision ?? 2) : "—", <span key="a">{fmt(qty, 3)}<span className="sub">{px ? `≈ ${fmt(qty * px)} USDT` : "—"}</span></span>, <Badge key="b" tone={st === "FILLED" ? "up" : "default"}>{STATUS[st] ?? st}</Badge>];
         }),
       };
     if (hist === "trades")
       return {
         h: ["Thời gian", "Symbol", "Side", "Price", "Qty", "Fee", "Realized PnL"],
-        rows: r.map((t) => [when(t.time), <b key="s">{String(t.symbol)}</b>, side(t.side), fmt(num(t.price), rules[String(t.symbol)]?.price_precision ?? 2), fmt(num(t.qty), 3), `${fmt(num(t.commission), 4)} ${String(t.commissionAsset ?? "")}`, <b key="p" className={clr(num(t.realizedPnl))}>{mask(hide, sg(num(t.realizedPnl)))}</b>]),
+        rows: r.map((t) => [when(t.time), <SymLink key="s" sym={String(t.symbol)} />, side(t.side), fmt(num(t.price), rules[String(t.symbol)]?.price_precision ?? 2), fmt(num(t.qty), 3), `${fmt(num(t.commission), 4)} ${String(t.commissionAsset ?? "")}`, <b key="p" className={clr(num(t.realizedPnl))}>{mask(hide, sg(num(t.realizedPnl)))}</b>]),
       };
     return {
       h: ["Thời gian", "Symbol", "Asset", "Funding Fee"],
-      rows: r.map((f) => [when(f.time), <b key="s">{String(f.symbol ?? "—")}</b>, String(f.asset ?? "USDT"), <b key="x" className={clr(num(f.income))}>{mask(hide, sg(num(f.income), 4))}</b>]),
+      rows: r.map((f) => [when(f.time), f.symbol ? <SymLink key="s" sym={String(f.symbol)} /> : "—", String(f.asset ?? "USDT"), <b key="x" className={clr(num(f.income))}>{mask(hide, sg(num(f.income), 4))}</b>]),
     };
   }, [rows, hist, hide, rules]);
 

@@ -51,7 +51,7 @@ export function TpSlDialog({ id, onClose }: { id: string; onClose: () => void })
         title={
           <div>
             Edit TP/SL
-            <div className="mt-1 text-[13px] font-normal"><SymCell p={p} /></div>
+            <div className="mt-1 text-[13px] font-normal"><SymCell p={p} link={false} /></div>
           </div>
         }
       >

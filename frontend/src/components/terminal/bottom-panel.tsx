@@ -9,6 +9,7 @@ import { clr, cn, fmt, sg, tsFmt } from "@/lib/utils";
 import { ORDER_LABEL } from "@/lib/normalize";
 import { pendingKey } from "@/lib/tpsl";
 import { SymCell } from "./sym-cell";
+import { SymLink } from "./sym-link";
 import { Badge } from "@/components/ui/badge";
 import { Button, LinkBtn } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -140,7 +141,7 @@ function OrdersTable({ onModify }: { onModify: (id: number) => void }) {
         {orders.map((o) => (
           <tr key={(o.isAlgo ? "a" : "o") + o.id} data-od-id={`order-row-${o.id}`}>
             <td className="num text-mut">{tsFmt(o.t)}</td>
-            <td><b>{o.sym}</b></td>
+            <td><SymLink sym={o.sym} /></td>
             <td>{ORDER_LABEL[o.type] ?? o.type}{o.isAlgo && <span className="ml-1 text-[10.5px] text-mut" title="Lệnh điều kiện (Algo Order API)">· Algo</span>}</td>
             <td><Badge tone={o.side === "buy" ? "up" : "dn"}>{o.side === "buy" ? "Buy" : "Sell"}</Badge></td>
             <td className="r num">{o.price ? fmt(o.price, dp(o.sym)) : "Market"}</td>
@@ -202,7 +203,7 @@ function CondTable({ onTpSl }: { onTpSl: (id: string) => void }) {
           const est = (val - p.entry) * p.size * dir(p);
           return (
             <tr key={p.id + kind} data-order-id={orderId}>
-              <td><b>{p.sym}</b> <Badge tone={p.side === "long" ? "up" : "dn"}>{p.side === "long" ? "Long" : "Short"} {p.lev}x</Badge></td>
+              <td><SymLink sym={p.sym} /> <Badge tone={p.side === "long" ? "up" : "dn"}>{p.side === "long" ? "Long" : "Short"} {p.lev}x</Badge></td>
               <td><Badge tone={kind === "tp" ? "up" : "dn"}>{kind === "tp" ? "TP" : "SL"}</Badge> {type}</td>
               <td className="num">{trig}</td>
               <td className={cn("r num", clr(est))}>{sg(est)} USDT</td>

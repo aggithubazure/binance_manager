@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useStore } from "@/store/useStore";
 import { fundCount } from "@/lib/calc";
+import { recentPairs, searchPairs } from "@/lib/symbols";
 import { clr, cn, fmt, sg } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -31,11 +32,11 @@ function PairMenu() {
   const sym = useStore((s) => s.sym);
   const setSym = useStore((s) => s.setSym);
   const rules = useStore((s) => s.rules);
+  const recent = useStore((s) => s.recent);
   const list = useMemo(() => {
     const all = Object.keys(rules).filter((s) => rules[s].status === "TRADING" && rules[s].contract_type === "PERPETUAL");
-    const f = q.trim().toUpperCase();
-    return (f ? all.filter((s) => s.includes(f)) : all).sort((a, b) => a.localeCompare(b)).slice(0, 80);
-  }, [rules, q]);
+    return q.trim() ? searchPairs(all, q) : recentPairs(all, recent);
+  }, [rules, recent, q]);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -56,6 +57,7 @@ function PairMenu() {
           aria-label="Tìm symbol"
           className="mb-1 h-8 rounded-md bg-panel2 px-2.5 outline-0 placeholder:text-mut focus:ring-1 focus:ring-acc"
         />
+        <div className="px-2 pb-0.5 text-[11px] text-mut">{q.trim() ? "Kết quả tìm kiếm" : "Xem gần đây"}</div>
         <div className="flex max-h-[320px] flex-col gap-0.5 overflow-y-auto">
           {list.length ? (
             list.map((s) => (
