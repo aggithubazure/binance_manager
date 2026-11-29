@@ -207,7 +207,7 @@ class UserStream(ReconnectingStream):
 
     def __init__(
         self,
-        base_url: str,
+        base_url: str | Callable[[str], str],
         client: BinanceFuturesClient,
         *,
         on_event: Callable[[dict[str, Any]], None],
@@ -217,7 +217,7 @@ class UserStream(ReconnectingStream):
         **kwargs: Any,
     ):
         super().__init__("user", **kwargs)
-        self._base_url = base_url.rstrip("/")
+        self._url_for = base_url if callable(base_url) else (lambda key, b=base_url.rstrip("/"): f"{b}/ws/{key}")
         self._client = client
         self._emit_event = on_event
         self._resync_cb = on_resync
@@ -233,7 +233,7 @@ class UserStream(ReconnectingStream):
             if exc.code in FATAL_AUTH_CODES or exc.status_code in (401, 403):
                 raise StreamFatal(exc.code, exc.user_message) from None
             raise
-        return f"{self._base_url}/ws/{self.listen_key}"
+        return self._url_for(self.listen_key)
 
     async def _on_message(self, raw: str | bytes) -> bool:
         try:

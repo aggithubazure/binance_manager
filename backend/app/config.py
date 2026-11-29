@@ -1,8 +1,11 @@
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+USER_STREAM_EVENTS = "ORDER_TRADE_UPDATE/ACCOUNT_UPDATE/ACCOUNT_CONFIG_UPDATE/MARGIN_CALL/ALGO_UPDATE"
 
 
 class Settings(BaseSettings):
@@ -26,8 +29,13 @@ class Settings(BaseSettings):
     exchange_info_load_on_startup: bool = True
     exchange_info_refresh_seconds: int = 3600
 
-    ws_market_url_mainnet: str = "wss://fstream.binance.com"
+    # Binance retired the legacy wss://fstream.binance.com/ws and /stream URLs on 2026-04-23:
+    # market data lives under /market, user data under /private (?listenKey=...&events=...).
+    ws_market_url_mainnet: str = "wss://fstream.binance.com/market"
+    ws_private_url_mainnet: str = "wss://fstream.binance.com/private"
+    # Testnet keeps its legacy host unless these are overridden (an empty private URL = legacy /ws/<listenKey>).
     ws_market_url_testnet: str = "wss://stream.binancefuture.com"
+    ws_private_url_testnet: str = ""
     ws_client_queue_size: int = 256
     ws_heartbeat_seconds: float = 20.0
     listen_key_keepalive_seconds: float = 1800.0
@@ -67,8 +75,28 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
 
+    @staticmethod
+    def _routed(url: str, route: str) -> str:
+        """An old `.env` may still hold the bare mainnet host: add the required /market or /private route."""
+        url = url.strip().rstrip("/")
+        parts = urlsplit(url)
+        if parts.hostname == "fstream.binance.com" and parts.path in ("", "/ws", "/stream"):
+            return f"{parts.scheme}://{parts.netloc}/{route}"
+        return url
+
     def ws_market_base_url(self, is_testnet: bool) -> str:
-        return (self.ws_market_url_testnet if is_testnet else self.ws_market_url_mainnet).rstrip("/")
+        """Base for `<base>/ws/<stream>` market streams (markPrice, kline, ...)."""
+        if is_testnet:
+            return self.ws_market_url_testnet.strip().rstrip("/")
+        return self._routed(self.ws_market_url_mainnet, "market")
+
+    def ws_user_stream_url(self, is_testnet: bool, listen_key: str) -> str:
+        private = (self.ws_private_url_testnet if is_testnet else self.ws_private_url_mainnet).strip().rstrip("/")
+        if not is_testnet:
+            private = self._routed(private or "wss://fstream.binance.com", "private")
+        if private:
+            return f"{private}/ws?listenKey={listen_key}&events={USER_STREAM_EVENTS}"
+        return f"{self.ws_market_base_url(is_testnet)}/ws/{listen_key}"
 
     def binance_base_url(self, is_testnet: bool) -> str:
         return (self.binance_testnet_url if is_testnet else self.binance_mainnet_url).rstrip("/")

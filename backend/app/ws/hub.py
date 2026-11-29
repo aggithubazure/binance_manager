@@ -157,7 +157,7 @@ class Hub:
                     c.close(CLOSE_BINANCE_AUTH, "binance_auth_failed", drain=True)
 
             stream = UserStream(
-                self._settings.ws_market_base_url(account.is_testnet),
+                lambda key, testnet=account.is_testnet: self._settings.ws_user_stream_url(testnet, key),
                 client,
                 on_event=on_event,
                 on_resync=on_resync,

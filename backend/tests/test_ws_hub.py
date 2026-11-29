@@ -74,11 +74,15 @@ class FakeBinanceWS:
         return conn
 
     def market(self, testnet=False) -> list[FakeConn]:
-        host = "stream.binancefuture.com" if testnet else "fstream.binance.com"
+        host = "stream.binancefuture.com" if testnet else "fstream.binance.com/market"
         return [c for c in self.conns if c.url == f"wss://{host}/ws/!markPrice@arr@1s"]
 
     def user(self, key: str | None = None) -> list[FakeConn]:
-        return [c for c in self.conns if "/ws/!markPrice" not in c.url and (key is None or c.url.endswith(key))]
+        return [
+            c
+            for c in self.conns
+            if "/ws/!markPrice" not in c.url and (key is None or c.url.endswith(key) or f"listenKey={key}&" in c.url)
+        ]
 
 
 async def until(predicate, timeout=3.0):
@@ -176,7 +180,10 @@ async def test_fanout_shares_one_market_and_one_user_stream(tmp_path):
 
         assert len(env.fake.market()) == 1 and len(env.fake.user()) == 1
         assert env.calls("POST") == 1
-        assert env.fake.user()[0].url == "wss://fstream.binance.com/ws/LK1"
+        assert env.fake.user()[0].url == (
+            "wss://fstream.binance.com/private/ws?listenKey=LK1"
+            "&events=ORDER_TRADE_UPDATE/ACCOUNT_UPDATE/ACCOUNT_CONFIG_UPDATE/MARGIN_CALL/ALGO_UPDATE"
+        )
         assert env.hub.market_stream_count == 1 and env.hub.user_stream_count == 1
 
         env.fake.market()[0].send(MARK_FRAME)
@@ -293,7 +300,7 @@ async def test_listen_key_expired_event_recreates_key_and_resyncs(tmp_path):
         await drain(c)
         env.fake.user()[0].send({"e": "listenKeyExpired", "E": 1})
         await until(lambda: len(env.fake.user()) == 2)
-        assert env.calls("POST") == 2 and env.fake.user()[1].url.endswith("/LK2")
+        assert env.calls("POST") == 2 and env.fake.user()[1].url.startswith("wss://fstream.binance.com/private/ws?listenKey=LK2&")
         await until(lambda: any(m["type"] == "snapshot" and m["reason"] == "resync" for m in _peek(c)))
         assert env.fake.user()[0].closed
 

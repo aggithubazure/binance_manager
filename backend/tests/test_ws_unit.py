@@ -193,3 +193,26 @@ async def test_get_wakes_up_when_event_arrives():
     await asyncio.sleep(0.01)
     c.push_event({"type": "status"})
     assert (await asyncio.wait_for(waiter, 1))["type"] == "status"
+
+
+def test_ws_urls_use_routed_endpoints(settings):
+    events = "ORDER_TRADE_UPDATE/ACCOUNT_UPDATE/ACCOUNT_CONFIG_UPDATE/MARGIN_CALL/ALGO_UPDATE"
+    assert settings.ws_market_base_url(False) == "wss://fstream.binance.com/market"
+    assert settings.ws_user_stream_url(False, "LK") == f"wss://fstream.binance.com/private/ws?listenKey=LK&events={events}"
+    # testnet keeps its legacy host
+    assert settings.ws_market_base_url(True) == "wss://stream.binancefuture.com"
+    assert settings.ws_user_stream_url(True, "LK") == "wss://stream.binancefuture.com/ws/LK"
+
+
+def test_legacy_env_urls_are_upgraded_and_overridable(tmp_path):
+    from tests.conftest import make_settings
+
+    old = make_settings(
+        str(tmp_path / "a.db"),
+        ws_market_url_mainnet="wss://fstream.binance.com/",
+        ws_private_url_mainnet="wss://fstream.binance.com/ws",
+    )
+    assert old.ws_market_base_url(False) == "wss://fstream.binance.com/market"
+    assert old.ws_user_stream_url(False, "K").startswith("wss://fstream.binance.com/private/ws?listenKey=K&")
+    custom = make_settings(str(tmp_path / "b.db"), ws_private_url_testnet="wss://example.test/private")
+    assert custom.ws_user_stream_url(True, "K").startswith("wss://example.test/private/ws?listenKey=K&events=")
