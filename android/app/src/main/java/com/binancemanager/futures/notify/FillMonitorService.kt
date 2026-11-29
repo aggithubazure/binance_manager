@@ -13,6 +13,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.binancemanager.futures.MainActivity
 import com.binancemanager.futures.R
+import com.binancemanager.futures.crash.CrashReporter
 import com.binancemanager.futures.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,9 +34,17 @@ class FillMonitorService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // startForegroundService() obliges us to call startForeground quickly, before anything that might fail.
         FillNotifier.ensureChannels(this)
-        enterForeground(0)
-        monitor.start()
+        if (!enterForeground(0)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        try {
+            monitor.start()
+        } catch (e: Exception) {
+            CrashReporter.nonFatal(e)
+        }
         if (!watching) {
             watching = true
             scope.launch {
@@ -51,13 +60,15 @@ class FillMonitorService : Service() {
         return START_STICKY
     }
 
-    private fun enterForeground(accounts: Int) {
+    private fun enterForeground(accounts: Int): Boolean {
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-        try {
+        return try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(accounts), type)
-        } catch (_: Exception) {
-            // Not allowed to run as foreground right now (e.g. background start restrictions): give up quietly.
-            stopSelf()
+            true
+        } catch (e: Exception) {
+            // Not allowed to run as foreground right now (e.g. background start restrictions): give up, but log why.
+            CrashReporter.nonFatal(e)
+            false
         }
     }
 

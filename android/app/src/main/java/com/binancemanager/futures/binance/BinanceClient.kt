@@ -90,8 +90,12 @@ class BinanceClient(
     }
 
     private suspend fun send(method: String, url: String, headers: Map<String, String>): JsonElement {
-        val builder = Request.Builder().url(url)
-        headers.forEach { (k, v) -> builder.header(k, v) }
+        val builder = try {
+            Request.Builder().url(url).also { b -> headers.forEach { (k, v) -> b.header(k, v) } }
+        } catch (_: IllegalArgumentException) {
+            // OkHttp rejects non-ASCII/control characters in header values; the value itself is never echoed.
+            throw BinanceException("API Key chứa ký tự không hợp lệ (khoảng trắng/ký tự ẩn). Hãy xóa và thêm lại key.")
+        }
         when (method) {
             "GET" -> builder.get()
             "DELETE" -> builder.delete()

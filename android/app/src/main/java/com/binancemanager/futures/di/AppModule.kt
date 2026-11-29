@@ -1,6 +1,5 @@
 package com.binancemanager.futures.di
 
-import androidx.room.Room
 import com.binancemanager.futures.account.AccountRepository
 import com.binancemanager.futures.account.AccountStorage
 import com.binancemanager.futures.account.FileRulesStore
@@ -33,6 +32,8 @@ import com.binancemanager.futures.ui.terminal.TerminalViewModel
 import com.binancemanager.futures.ws.LiveFeed
 import com.binancemanager.futures.ws.OkHttpSocketConnector
 import com.binancemanager.futures.ws.SocketConnector
+import com.binancemanager.futures.crash.CrashReporter
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -45,8 +46,11 @@ import org.koin.core.module.dsl.viewModel
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
 
+/** Logs an exception that escaped a coroutine instead of letting it crash the app. */
+fun safeHandler() = CoroutineExceptionHandler { _, e -> CrashReporter.nonFatal(e) }
+
 val appModule = module {
-    single<CoroutineScope> { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
+    single<CoroutineScope> { CoroutineScope(SupervisorJob() + Dispatchers.Default + safeHandler()) }
     single<OkHttpClient> { defaultOkHttp() }
     single { TimeSync() }
     single<SecretCipher> { KeystoreKeys.cipher("binance_manager_accounts_v1") }
@@ -56,9 +60,7 @@ val appModule = module {
     single { UiBus() }
     single { Authenticator(androidContext()) }
 
-    single {
-        Room.databaseBuilder(androidContext(), AuditDatabase::class.java, "audit.db").build()
-    }
+    single { AuditDatabase.build(androidContext()) }
     single { get<AuditDatabase>().dao() }
     single<AuditSink> { RoomAuditSink(get()) }
 

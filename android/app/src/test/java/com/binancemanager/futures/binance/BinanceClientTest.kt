@@ -138,4 +138,15 @@ class BinanceClientTest {
         assertTrue(text.contains("vmPU...8k9L"))
         assertFalse(text.contains("supersecret"))
     }
+
+    @Test fun `a key with an invisible character is a BinanceException not a crash`() {
+        val bad = BinanceClient(OkHttpClient(), server.url("/").toString(), Credentials("k".repeat(30) + "\u200b", "s".repeat(64)), TimeSync { 1L })
+        try {
+            runBlocking { bad.account() }
+            fail()
+        } catch (e: BinanceException) {
+            assertFalse(e.message!!.contains("kkkk"))
+        }
+        assertEquals(0, server.requestCount)
+    }
 }

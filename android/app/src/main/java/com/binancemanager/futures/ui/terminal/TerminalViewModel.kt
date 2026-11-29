@@ -3,6 +3,7 @@ package com.binancemanager.futures.ui.terminal
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.binancemanager.futures.binance.BinanceException
+import com.binancemanager.futures.crash.CrashReporter
 import com.binancemanager.futures.data.TradingStore
 import com.binancemanager.futures.domain.Candle
 import com.binancemanager.futures.domain.applyCandleTick
@@ -81,6 +82,12 @@ class TerminalViewModel(val store: TradingStore, private val settingsRepo: Setti
         loadChart()
     }
 
+    private fun unexpected(e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        CrashReporter.nonFatal(e)
+        store.ui.error("Không tải được biểu đồ (${e.javaClass.simpleName}).")
+    }
+
     private fun loadChart() {
         chartJob?.cancel()
         exhausted = false
@@ -91,6 +98,8 @@ class TerminalViewModel(val store: TradingStore, private val settingsRepo: Setti
                 _state.update { if (it.symbol == st.symbol && it.interval == st.interval) it.copy(candles = parseCandles(rows)) else it }
             } catch (e: BinanceException) {
                 store.ui.error(e.userMessage)
+            } catch (e: Exception) {
+                unexpected(e)
             }
             if (streaming) startStream()
         }
@@ -109,6 +118,8 @@ class TerminalViewModel(val store: TradingStore, private val settingsRepo: Setti
                 _state.update { if (it.symbol == st.symbol && it.interval == st.interval) it.copy(candles = mergeCandles(it.candles, older)) else it }
             } catch (e: BinanceException) {
                 store.ui.error(e.userMessage)
+            } catch (e: Exception) {
+                unexpected(e)
             } finally {
                 loadingOlder = false
             }
@@ -162,6 +173,9 @@ class TerminalViewModel(val store: TradingStore, private val settingsRepo: Setti
             _state.update { if (it.symbol == cur.symbol && it.interval == cur.interval) it.copy(candles = mergeCandles(it.candles, fresh)) else it }
         } catch (_: BinanceException) {
             // transient: the next poll retries; the socket keeps reconnecting in the background
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            CrashReporter.nonFatal(e)
         }
     }
 

@@ -44,6 +44,18 @@ interface AuditDao {
 @Database(entities = [AuditEntity::class], version = 1, exportSchema = true)
 abstract class AuditDatabase : RoomDatabase() {
     abstract fun dao(): AuditDao
+
+    companion object {
+        /**
+         * Only the audit log lives in Room (API keys are in the separate encrypted prefs), so a schema change or
+         * downgrade may safely rebuild this database from scratch.
+         */
+        fun build(context: android.content.Context, name: String? = "audit.db"): AuditDatabase {
+            val builder = if (name == null) androidx.room.Room.inMemoryDatabaseBuilder(context, AuditDatabase::class.java)
+            else androidx.room.Room.databaseBuilder(context, AuditDatabase::class.java, name)
+            return builder.fallbackToDestructiveMigration().build()
+        }
+    }
 }
 
 data class AuditRecord(
@@ -67,6 +79,16 @@ object NoopAuditSink : AuditSink {
 /** Persists audit rows locally. Payloads are scrubbed so credentials can never reach the log. */
 class RoomAuditSink(private val dao: AuditDao, private val clock: () -> Long = System::currentTimeMillis) : AuditSink {
     override suspend fun record(record: AuditRecord) {
+        // The audit log must never break trading: a database problem is swallowed.
+        try {
+            write(record)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    private suspend fun write(record: AuditRecord) {
         dao.insert(
             AuditEntity(
                 ts = clock(),

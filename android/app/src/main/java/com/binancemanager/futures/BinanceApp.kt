@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.binancemanager.futures.crash.CrashReporter
 import com.binancemanager.futures.data.TradingStore
 import com.binancemanager.futures.di.appModule
 import com.binancemanager.futures.notify.AppVisibility
@@ -18,6 +19,16 @@ import org.koin.core.context.startKoin
 class BinanceApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        CrashReporter.init(this)
+        try {
+            setUp()
+        } catch (e: Exception) {
+            // Keep the process alive so MainActivity can show the report instead of silently closing.
+            CrashReporter.startupFailed(e)
+        }
+    }
+
+    private fun setUp() {
         val koin = startKoin {
             androidContext(this@BinanceApp)
             modules(appModule)
@@ -29,21 +40,31 @@ class BinanceApp : Application() {
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
                     AppVisibility.foreground = true
-                    store.onForeground()
-                    if (store.settings.value.backgroundNotify) FillMonitorService.start(this@BinanceApp)
+                    guarded {
+                        store.onForeground()
+                        if (store.settings.value.backgroundNotify) FillMonitorService.start(this@BinanceApp)
+                    }
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
                     AppVisibility.foreground = false
-                    store.onBackground()
+                    guarded { store.onBackground() }
                 }
             },
         )
         // Toggling the option on (from the settings screen) starts the service; toggling it off stops itself.
         koin.get<CoroutineScope>().launch {
             store.settings.map { it.backgroundNotify }.distinctUntilChanged().collect { enabled ->
-                if (enabled && AppVisibility.foreground) FillMonitorService.start(this@BinanceApp)
+                if (enabled && AppVisibility.foreground) guarded { FillMonitorService.start(this@BinanceApp) }
             }
+        }
+    }
+
+    private inline fun guarded(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Exception) {
+            CrashReporter.nonFatal(e)
         }
     }
 }

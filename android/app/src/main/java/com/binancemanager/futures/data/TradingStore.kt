@@ -15,6 +15,7 @@ import com.binancemanager.futures.domain.BulkResult
 import com.binancemanager.futures.domain.ClosePositionRequest
 import com.binancemanager.futures.domain.FuturesService
 import com.binancemanager.futures.domain.InMemoryPendingTpSlStore
+import com.binancemanager.futures.crash.CrashReporter
 import com.binancemanager.futures.domain.OpenOrder
 import com.binancemanager.futures.domain.OrderRequest
 import com.binancemanager.futures.domain.PendingTpSl
@@ -162,16 +163,20 @@ class TradingStore(
     private fun loadRules(env: Env) {
         rulesJob?.cancel()
         rulesJob = scope.launch {
-            if (exchange.loadCache(env)) publishSymbols(env)
-            val age = System.currentTimeMillis() - (exchange.loadedAt(env) ?: 0L)
-            if (!exchange.loadCache(env) || age > RULES_TTL_MS) {
-                try {
-                    runCatching { timeSync.sync(BinanceClient(http, env.restUrl, null, timeSync)) }
-                    exchange.refresh(env)
-                    publishSymbols(env)
-                } catch (e: BinanceException) {
-                    ui.error("Không tải được quy tắc giao dịch: ${e.userMessage}")
+            try {
+                if (exchange.loadCache(env)) publishSymbols(env)
+                val age = System.currentTimeMillis() - (exchange.loadedAt(env) ?: 0L)
+                if (!exchange.loadCache(env) || age > RULES_TTL_MS) {
+                    try {
+                        runCatching { timeSync.sync(BinanceClient(http, env.restUrl, null, timeSync)) }
+                        exchange.refresh(env)
+                        publishSymbols(env)
+                    } catch (e: BinanceException) {
+                        ui.error("Không tải được quy tắc giao dịch: ${e.userMessage}")
+                    }
                 }
+            } catch (e: Exception) {
+                unexpected(e, "Không tải được quy tắc giao dịch.")
             }
         }
     }
@@ -208,9 +213,18 @@ class TradingStore(
             }
         } catch (e: BinanceException) {
             ui.error(e.userMessage)
+        } catch (e: Exception) {
+            unexpected(e, "Không làm mới được dữ liệu tài khoản.")
         } finally {
             _loading.value = false
         }
+    }
+
+    /** A non-Binance failure (parse error, storage...) is logged locally and shown as a message instead of crashing. */
+    private fun unexpected(e: Exception, message: String) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        CrashReporter.nonFatal(e)
+        ui.error("$message (${e.javaClass.simpleName})")
     }
 
     private val _pendingRev = MutableStateFlow(0)

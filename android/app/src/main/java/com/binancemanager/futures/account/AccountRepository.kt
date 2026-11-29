@@ -83,7 +83,7 @@ class AccountRepository(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Any()
-    private val _accounts = MutableStateFlow(load().map { it.toAccount() })
+    private val _accounts = MutableStateFlow(load().mapNotNull { it.toAccountOrNull() })
     val accounts: StateFlow<List<Account>> = _accounts.asStateFlow()
 
     private fun load(): List<StoredAccount> = runCatching {
@@ -92,11 +92,14 @@ class AccountRepository(
 
     private fun commit(list: List<StoredAccount>) {
         storage.write(json.encodeToString(kotlinx.serialization.builtins.ListSerializer(StoredAccount.serializer()), list))
-        _accounts.value = list.map { it.toAccount() }
+        _accounts.value = list.mapNotNull { it.toAccountOrNull() }
     }
 
-    private fun StoredAccount.toAccount() =
-        Account(id, name, Env.valueOf(env), maskedKey, enabled, createdAt)
+    // A record with an unknown env (e.g. written by another version) is hidden but kept on disk, never a crash.
+    private fun StoredAccount.toAccountOrNull() =
+        Env.entries.firstOrNull { it.name == env }?.let { Account(id, name, it, maskedKey, enabled, createdAt) }
+
+    private fun StoredAccount.toAccount() = toAccountOrNull() ?: throw InvalidAccountInput("Môi trường key không hợp lệ.")
 
     private fun enc(text: String) = Base64.getEncoder().encodeToString(cipher.encrypt(text.toByteArray(Charsets.UTF_8)))
     private fun dec(text: String) = String(cipher.decrypt(Base64.getDecoder().decode(text)), Charsets.UTF_8)
@@ -136,14 +139,23 @@ class AccountRepository(
 
     fun credentials(id: String): Credentials? = synchronized(lock) {
         val stored = load().firstOrNull { it.id == id } ?: return null
-        Credentials(dec(stored.keyEnc), dec(stored.secretEnc))
+        try {
+            Credentials(dec(stored.keyEnc), dec(stored.secretEnc))
+        } catch (e: com.binancemanager.futures.crypto.DecryptionException) {
+            throw e
+        } catch (e: Exception) {
+            // Corrupt base64, Keystore failure, ...: callers handle DecryptionException with a clear message.
+            throw com.binancemanager.futures.crypto.DecryptionException(e)
+        }
     }
 
     companion object {
+        private fun isPrintableAscii(c: Char) = c.code in 0x21..0x7E
+
         fun validate(name: String, key: String, secret: String) {
             if (name.isBlank()) throw InvalidAccountInput("Hãy nhập tên gợi nhớ cho key.")
-            if (key.length < 16 || key.any { it.isWhitespace() }) throw InvalidAccountInput("API Key không hợp lệ (quá ngắn hoặc chứa khoảng trắng).")
-            if (secret.length < 16 || secret.any { it.isWhitespace() }) throw InvalidAccountInput("API Secret không hợp lệ (quá ngắn hoặc chứa khoảng trắng).")
+            if (key.length < 16 || !key.all(::isPrintableAscii)) throw InvalidAccountInput("API Key không hợp lệ (quá ngắn, chứa khoảng trắng hoặc ký tự lạ như dấu tiếng Việt/ký tự ẩn).")
+            if (secret.length < 16 || !secret.all(::isPrintableAscii)) throw InvalidAccountInput("API Secret không hợp lệ (quá ngắn, chứa khoảng trắng hoặc ký tự lạ như dấu tiếng Việt/ký tự ẩn).")
         }
     }
 }

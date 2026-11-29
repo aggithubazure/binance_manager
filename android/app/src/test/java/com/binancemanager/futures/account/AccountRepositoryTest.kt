@@ -68,6 +68,35 @@ class AccountRepositoryTest {
         assertTrue(r.accounts.value.isEmpty())
     }
 
+    @Test fun `unknown env or corrupt ciphertext never crashes and keeps the stored record`() {
+        val storage = InMemoryAccountStorage()
+        val k = AesGcmCipher.softwareKey()
+        val id = repo(storage, k).add("A", Env.TESTNET, key, secret).id
+        storage.value = storage.value!!.replace("TESTNET", "FUTURE_ENV")
+        val again = repo(storage, k)
+        assertTrue(again.accounts.value.isEmpty())
+        again.setEnabled("nope", true)
+        assertTrue(storage.value!!.contains("FUTURE_ENV"))
+
+        storage.value = storage.value!!.replace("FUTURE_ENV", "TESTNET").replace(Regex("\"keyEnc\":\"[^\"]*\""), "\"keyEnc\":\"!!notbase64!!\"")
+        try {
+            repo(storage, k).credentials(id)
+            fail()
+        } catch (_: DecryptionException) {
+        }
+    }
+
+    @Test fun `keys with invisible or non ascii characters are rejected`() {
+        val r = repo()
+        for (bad in listOf("\u200b" + key, key + "\u00e9", key.replace('a', '\u00e0'))) {
+            try {
+                r.add("A", Env.TESTNET, bad, secret)
+                fail()
+            } catch (_: InvalidAccountInput) {
+            }
+        }
+    }
+
     @Test fun `data encrypted with another key cannot be decrypted`() {
         val storage = InMemoryAccountStorage()
         val id = repo(storage).add("A", Env.TESTNET, key, secret).id

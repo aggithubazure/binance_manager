@@ -99,6 +99,14 @@ Cài đặt → **Thông báo khớp lệnh**. Thông báo Android (tiếng Vi�
 - Không commit key thật vào repo. Điện thoại bị root/malware vẫn có thể là rủi ro; hãy dùng khóa màn hình.
 - Giao dịch futures có đòn bẩy, rủi ro cao. Hãy thử Testnet trước khi dùng Mainnet.
 
+## Chẩn đoán lỗi / crash
+
+- App ghi nhật ký lỗi vào `filesDir/crash.log` (nội bộ app, không lộ secret: chữ ký, secret, API key, listenKey và chuỗi dài đều bị che; giới hạn ~20k ký tự).
+- Nếu lần chạy trước bị crash, lần mở sau app hiện hộp thoại "Báo cáo lỗi" (nút Sao chép / Đóng). Nếu lỗi xảy ra ngay lúc khởi động, app hiện màn hình "Không khởi động được ứng dụng" kèm báo cáo thay vì tự thoát.
+- Lỗi ở luồng nền/coroutine được ghi lại và bỏ qua (không làm sập app).
+- Database audit log dùng fallback destructive khi nâng cấp schema (chỉ mất lịch sử audit); API key lưu riêng (`accounts_secure`) nên **không bao giờ bị xóa** bởi migration.
+- Key/secret chỉ được chứa ký tự ASCII in được (không khoảng trắng/ký tự ẩn); ký tự lạ khi dán sẽ bị từ chối với thông báo rõ ràng.
+
 ## Ký bản release
 
 Tạo keystore (một lần) và file `android/keystore.properties` (đã git-ignore):

@@ -49,7 +49,11 @@ class AesGcmCipher(private val keyProvider: () -> SecretKey) : SecretCipher {
 object KeystoreKeys {
     private const val PROVIDER = "AndroidKeyStore"
 
-    fun cipher(alias: String): SecretCipher = AesGcmCipher { getOrCreate(alias) }
+    /** Test hook: replaces the Keystore lookup (Robolectric has no AndroidKeyStore). */
+    @Volatile
+    internal var testKeyFactory: ((String) -> SecretKey)? = null
+
+    fun cipher(alias: String): SecretCipher = AesGcmCipher { testKeyFactory?.invoke(alias) ?: getOrCreate(alias) }
 
     @Synchronized
     private fun getOrCreate(alias: String): SecretKey {

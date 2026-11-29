@@ -54,6 +54,9 @@ import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.binancemanager.futures.account.AccountRepository
 import com.binancemanager.futures.account.Env
+import com.binancemanager.futures.crash.CrashReportDialog
+import com.binancemanager.futures.crash.CrashReporter
+import com.binancemanager.futures.crash.StartupFailureScreen
 import com.binancemanager.futures.data.Authenticator
 import com.binancemanager.futures.data.KeyManager
 import com.binancemanager.futures.data.TradingStore
@@ -92,11 +95,23 @@ class MainActivity : FragmentActivity() {
     // Locked at cold start; AppRoot opens immediately when the app lock is disabled.
     private val locked = mutableStateOf(true)
     private val requestedTab = mutableStateOf<String?>(null)
+    private var startupFailed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (CrashReporter.startupFailure != null) {
+            // The app could not initialise: show the report rather than touching the (missing) dependencies.
+            startupFailed = true
+            setContent {
+                BinanceTheme {
+                    StartupFailureScreen(CrashReporter.startupFailure.orEmpty(), onRetryClear = { CrashReporter.clear(); finish() })
+                }
+            }
+            return
+        }
         authenticator.attach(this)
         requestedTab.value = intent?.getStringExtra(FillNotifier.EXTRA_TAB)
+        val previousCrash = mutableStateOf(CrashReporter.pendingReport())
         setContent {
             BinanceTheme {
                 AppRoot(
@@ -109,6 +124,12 @@ class MainActivity : FragmentActivity() {
                         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     },
                 )
+                previousCrash.value?.let { report ->
+                    CrashReportDialog(report) {
+                        CrashReporter.clear()
+                        previousCrash.value = null
+                    }
+                }
             }
         }
     }
@@ -121,11 +142,12 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (startupFailed) return
         if (store.settings.value.appLock && !authenticator.prompting && !isChangingConfigurations) locked.value = true
     }
 
     override fun onDestroy() {
-        authenticator.detach(this)
+        if (!startupFailed) authenticator.detach(this)
         super.onDestroy()
     }
 }
