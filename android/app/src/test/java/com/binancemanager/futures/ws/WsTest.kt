@@ -1,6 +1,7 @@
 package com.binancemanager.futures.ws
 
 import com.binancemanager.futures.account.Credentials
+import com.binancemanager.futures.account.Env
 import com.binancemanager.futures.binance.BinanceClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -110,6 +111,12 @@ class NormalizeTest {
 }
 
 class BackoffTest {
+    @Test fun `mainnet streams use the routed market and private endpoints and testnet keeps the legacy host`() {
+        assertEquals("wss://fstream.binance.com/market", Env.MAINNET.marketWsUrl)
+        assertTrue(Env.MAINNET.userStreamUrl("LK").startsWith("wss://fstream.binance.com/private/ws?listenKey=LK&events="))
+        assertTrue("ALGO_UPDATE" in Env.USER_EVENTS && "ORDER_TRADE_UPDATE" in Env.USER_EVENTS)
+        assertEquals("wss://stream.binancefuture.com/ws/LK", Env.TESTNET.userStreamUrl("LK"))
+    }
     @Test fun `delay grows exponentially with jitter and is capped`() {
         val b = Backoff(1.0, 60.0, 2.0) { 1.0 } // max jitter => full delay
         assertEquals(listOf(1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0), List(8) { b.nextDelay() })
@@ -151,13 +158,13 @@ class ReconnectTest {
             ),
         )
         val states = CopyOnWriteArrayList<ConnState>()
-        val stream = MarketStream("wss://fstream.binance.com", { received += it.single().symbol }, connector, Backoff(0.001, 0.002, 2.0), { states += it })
+        val stream = MarketStream(Env.MAINNET.marketWsUrl, { received += it.single().symbol }, connector, Backoff(0.001, 0.002, 2.0), { states += it })
         val job: Job = launch { stream.run() }
         withTimeout(5_000) { second.await() }
         job.cancel()
         assertEquals(listOf("BTCUSDT", "BTCUSDT"), received.toList())
         assertEquals(2, connector.urls.size)
-        assertEquals("wss://fstream.binance.com/ws/!markPrice@arr@1s", connector.urls[0])
+        assertEquals("wss://fstream.binance.com/market/ws/!markPrice@arr@1s", connector.urls[0])
         assertTrue(ConnState.RECONNECTING in states)
         assertEquals(2, stream.connectCount)
     }
@@ -188,13 +195,17 @@ class ReconnectTest {
                 ),
             )
             val stream = UserStream(
-                "wss://fstream.binance.com", client, { events += it }, { resyncs++ }, { fatal.complete(it) },
+                Env.MAINNET::userStreamUrl, client, { events += it }, { resyncs++ }, { fatal.complete(it) },
                 connector, Backoff(0.001, 0.002, 2.0),
             )
             val job = launch { stream.run() }
             val msg = withTimeout(5_000) { fatal.await() }
             job.join()
-            assertEquals(listOf("wss://fstream.binance.com/ws/LK1", "wss://fstream.binance.com/ws/LK2"), connector.urls.toList())
+            assertEquals(
+                listOf(Env.MAINNET.userStreamUrl("LK1"), Env.MAINNET.userStreamUrl("LK2")),
+                connector.urls.toList(),
+            )
+            assertTrue(connector.urls[0].startsWith("wss://fstream.binance.com/private/ws?listenKey=LK1&events="))
             assertEquals(2, events.size)
             assertEquals(1, resyncs)
             assertTrue(msg.isNotBlank())

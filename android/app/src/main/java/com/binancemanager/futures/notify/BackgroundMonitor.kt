@@ -91,7 +91,7 @@ class BackgroundMonitor(
         val service = FuturesService(acc.id, acc.name, acc.env, client, exchange, audit, pending = pending)
         val who = NoticeAccount(acc.id, acc.name, acc.env)
         val stream = UserStream(
-            baseUrl = acc.env.wsUrl,
+            urlFor = acc.env::userStreamUrl,
             client = client,
             onEvent = { ev ->
                 scope.launch {

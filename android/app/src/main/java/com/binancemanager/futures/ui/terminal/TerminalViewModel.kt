@@ -5,9 +5,12 @@ import androidx.lifecycle.viewModelScope
 import com.binancemanager.futures.binance.BinanceException
 import com.binancemanager.futures.data.TradingStore
 import com.binancemanager.futures.domain.Candle
+import com.binancemanager.futures.domain.applyCandleTick
+import com.binancemanager.futures.domain.mergeCandles
 import com.binancemanager.futures.domain.parseCandles
 import com.binancemanager.futures.settings.SettingsRepository
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,7 +44,11 @@ class TerminalViewModel(val store: TradingStore, private val settingsRepo: Setti
 
     private var chartJob: Job? = null
     private var streamJob: Job? = null
+    private var pollJob: Job? = null
     private var streaming = false
+    @Volatile private var lastTickAt = 0L
+    private var loadingOlder = false
+    private var exhausted = false
 
     init {
         viewModelScope.launch {
@@ -76,15 +83,35 @@ class TerminalViewModel(val store: TradingStore, private val settingsRepo: Setti
 
     private fun loadChart() {
         chartJob?.cancel()
+        exhausted = false
         chartJob = viewModelScope.launch {
             val st = _state.value
             try {
-                val rows = store.publicClient().klines(st.symbol, st.interval, 300)
+                val rows = store.publicClient().klines(st.symbol, st.interval, 500)
                 _state.update { if (it.symbol == st.symbol && it.interval == st.interval) it.copy(candles = parseCandles(rows)) else it }
             } catch (e: BinanceException) {
                 store.ui.error(e.userMessage)
             }
             if (streaming) startStream()
+        }
+    }
+
+    /** Older candles when the user pans past the first one. */
+    fun loadOlder() {
+        val st = _state.value
+        val first = st.candles.firstOrNull() ?: return
+        if (loadingOlder || exhausted) return
+        loadingOlder = true
+        viewModelScope.launch {
+            try {
+                val older = parseCandles(store.publicClient().klines(st.symbol, st.interval, 500, endTime = first.time - 1))
+                if (older.isEmpty()) exhausted = true
+                _state.update { if (it.symbol == st.symbol && it.interval == st.interval) it.copy(candles = mergeCandles(it.candles, older)) else it }
+            } catch (e: BinanceException) {
+                store.ui.error(e.userMessage)
+            } finally {
+                loadingOlder = false
+            }
         }
     }
 
@@ -103,22 +130,38 @@ class TerminalViewModel(val store: TradingStore, private val settingsRepo: Setti
         }
     }
 
-    /** Called when the screen is visible: opens the kline socket (closed again in the background). */
+    /**
+     * Called when the screen is visible: opens the kline socket (closed again in the background).
+     * While the socket is silent for [STALE_MS] the last candles are polled over REST every [POLL_MS].
+     */
     fun startStream() {
         streaming = true
         streamJob?.cancel()
+        pollJob?.cancel()
         val st = _state.value
+        lastTickAt = System.currentTimeMillis()
         streamJob = store.feed.openKlineStream(store.session.value.env, st.symbol, st.interval) { tick ->
+            lastTickAt = System.currentTimeMillis()
             _state.update { cur ->
-                if (cur.symbol != tick.symbol || cur.interval != tick.interval || cur.candles.isEmpty()) return@update cur
-                val last = cur.candles.last()
-                val list = when {
-                    tick.candle.time == last.time -> cur.candles.dropLast(1) + tick.candle
-                    tick.candle.time > last.time -> (cur.candles + tick.candle).takeLast(400)
-                    else -> cur.candles
-                }
-                cur.copy(candles = list)
+                if (cur.symbol != tick.symbol || cur.interval != tick.interval) cur
+                else cur.copy(candles = applyCandleTick(cur.candles, tick.candle))
             }
+        }
+        pollJob = viewModelScope.launch {
+            while (true) {
+                delay(POLL_MS)
+                if (System.currentTimeMillis() - lastTickAt >= STALE_MS) pollLatest()
+            }
+        }
+    }
+
+    private suspend fun pollLatest() {
+        val cur = _state.value
+        try {
+            val fresh = parseCandles(store.publicClient().klines(cur.symbol, cur.interval, 5))
+            _state.update { if (it.symbol == cur.symbol && it.interval == cur.interval) it.copy(candles = mergeCandles(it.candles, fresh)) else it }
+        } catch (_: BinanceException) {
+            // transient: the next poll retries; the socket keeps reconnecting in the background
         }
     }
 
@@ -126,6 +169,8 @@ class TerminalViewModel(val store: TradingStore, private val settingsRepo: Setti
         streaming = false
         streamJob?.cancel()
         streamJob = null
+        pollJob?.cancel()
+        pollJob = null
     }
 
     fun refreshAll() {
@@ -136,6 +181,11 @@ class TerminalViewModel(val store: TradingStore, private val settingsRepo: Setti
 
     override fun onCleared() {
         stopStream()
+    }
+
+    companion object {
+        const val POLL_MS = 2_000L
+        const val STALE_MS = 3_000L
     }
 
     // --- account settings ----------------------------------------------------------------------

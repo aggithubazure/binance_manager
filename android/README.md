@@ -83,6 +83,13 @@ Cài đặt → **Thông báo khớp lệnh**. Thông báo Android (tiếng Vi�
 - **Thông báo khớp lệnh nền** (tùy chọn): chạy Foreground Service (loại `specialUse`) giữ user data stream (listenKey, keepalive 30 phút, tự kết nối lại có backoff) cho mọi tài khoản đang bật, kèm một thông báo thường trực nhỏ. Cần cấp quyền thông báo (Android 13+) và nên **bỏ tối ưu pin** cho app (nút trong Cài đặt); một số hãng (Xiaomi, Oppo, Samsung...) còn cần bật "Tự khởi chạy"/khóa app. Tùy chọn *Tự chạy lại sau khi khởi động máy* dùng `BOOT_COMPLETED`. Khi dịch vụ chạy, TP/SL chờ khớp cũng được đặt ngay khi entry khớp dù app đóng.
 - Giới hạn: các lần khớp xảy ra lúc mất kết nối không được phát lại thành thông báo (chỉ đồng bộ lại TP/SL chờ); Android/hãng máy vẫn có thể dừng dịch vụ.
 
+## Biểu đồ nến (tab Terminal)
+
+- **Realtime**: nến cuối và giá cập nhật qua WebSocket kline (`<symbol>@kline_<interval>`, Binance đẩy ~250 ms–1 giây/lần); sang chu kỳ mới tự thêm nến. Nếu WS im lặng >3 giây, app tự **poll REST** `klines` mỗi 2 giây (nến cuối + 4 nến trước) cho tới khi WS có dữ liệu lại. Đổi symbol/khung nạp lại 500 nến; nút Làm mới nạp lại toàn bộ. Socket chỉ mở khi màn hình hiển thị.
+- **Đường phủ**: Mark, Entry, Liq, lệnh mở của symbol đang xem (Limit/Stop, gồm cả lệnh algo), TP/SL (lệnh `closePosition`/`reduceOnly`), Trailing, và TP/SL chờ khớp. Đường được dựng lại từ danh sách lệnh/vị thế realtime nên đổi sau khi sửa/hủy/đặt lệnh.
+- **Cảm ứng**: nhấn giữ hoặc chạm để hiện crosshair kèm O/H/L/C, % thay đổi, khối lượng và thời gian nến; sau khi nhấn giữ có thể kéo để di chuyển; chạm lại cùng nến để ẩn. Kéo ngang để xem nến cũ (tự tải thêm lịch sử), pinch để zoom; kéo dọc vẫn cuộn màn hình.
+- **WebSocket Binance Futures**: các URL cũ `wss://fstream.binance.com/ws|stream` đã bị Binance ngừng (23/04/2026). App dùng URL định tuyến mới: `wss://fstream.binance.com/market/ws/...` (mark price, kline), `wss://fstream.binance.com/private/ws?listenKey=...&events=...` (user data). Testnet vẫn dùng `wss://stream.binancefuture.com/ws/...` (chưa kiểm chứng).
+
 ## Bảo mật
 
 - API key/secret được mã hóa bằng Android Keystore (AES-256-GCM, key không xuất được khỏi phần cứng/TEE nếu thiết bị hỗ trợ), chỉ lưu trên máy. Secret không bao giờ được log, không hiển thị lại; UI chỉ hiện key đã che (`vmPU...8k9L`).
@@ -113,6 +120,7 @@ Không có `keystore.properties` thì bản release không được ký.
 ## Chưa kiểm chứng
 
 - Chưa chạy trên thiết bị thật / emulator có tăng tốc; chưa thử với Binance thật (Mainnet hoặc Testnet): các luồng đặt lệnh, WebSocket, Keystore và BiometricPrompt chỉ được kiểm tra bằng unit test JVM (HMAC với test vector công khai của Binance, làm tròn, TP/SL, dịch lỗi, chuẩn hóa WS, mã hóa key qua interface) và biên dịch/lint.
+- Biểu đồ: URL WebSocket định tuyến mới (`/market`, `/private`) lấy từ thông báo/tài liệu Binance qua kết quả tìm kiếm (trang docs chặn truy cập tự động); chưa kết nối thật. Chưa rõ tham số `events=` ở `/private` là bắt buộc hay tùy chọn (app luôn gửi đủ 5 sự kiện), và Testnet đã chuyển URL mới chưa. Cử chỉ crosshair/pan/pinch/cuộn dọc chưa thử trên màn hình cảm ứng thật.
 - Giao diện chưa được kiểm tra trực quan trên màn hình thật.
 - Thông báo khớp lệnh chưa chạy trên thiết bị thật: chỉ logic phân loại/khử trùng/định dạng được unit test. Chưa kiểm chứng kênh/âm báo, quyền POST_NOTIFICATIONS, Foreground Service `specialUse`, tự chạy sau reboot, bỏ tối ưu pin, và các quy ước sự kiện Binance (thanh lý `autoclose-`, ADL `adl_autoclose`, hủy/hết hạn lệnh `closePosition`) dựa trên tài liệu.
 - **Algo Order API chưa thử với Binance thật**: tham số/định dạng `POST/DELETE /fapi/v1/algoOrder`, `DELETE /fapi/v1/algoOpenOrders`, `GET /fapi/v1/openAlgoOrders`, `GET /fapi/v1/algoOrder` và sự kiện `ALGO_UPDATE` được lấy từ thư viện chính thức `binance/binance-connector-js` và tài liệu cộng đồng (trang developers.binance.com chặn truy cập tự động), được kiểm tra bằng mock. Chưa rõ Testnet đã hỗ trợ algo chưa; chưa kiểm chứng việc `ORDER_TRADE_UPDATE` của lệnh algo đã kích hoạt có giữ `ot` gốc hay không (app dùng thêm `ALGO_UPDATE` để phân loại TP/SL nên vẫn đúng ở cả hai trường hợp).

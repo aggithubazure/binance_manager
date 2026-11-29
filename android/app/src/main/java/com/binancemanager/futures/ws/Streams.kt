@@ -222,7 +222,7 @@ class KlineStream(
 
 /** User data stream for one account: listenKey lifecycle (keepalive every 30 min) + event fan-out. */
 class UserStream(
-    private val baseUrl: String,
+    private val urlFor: (listenKey: String) -> String,
     private val client: BinanceClient,
     private val onEvent: (UserEvent) -> Unit,
     private val onResyncNeeded: suspend () -> Unit,
@@ -244,7 +244,7 @@ class UserStream(
             if (e.code in BinanceErrors.FATAL_AUTH_CODES || e.httpStatus in setOf(401, 403)) throw StreamFatal(e.code, e.userMessage)
             throw e
         }
-        return "${baseUrl.trimEnd('/')}/ws/$listenKey"
+        return urlFor(listenKey!!)
     }
 
     override suspend fun onMessage(text: String): Boolean {
@@ -323,7 +323,7 @@ class LiveFeed(
         stop()
         marketJob = scope.launch {
             MarketStream(
-                env.wsUrl,
+                env.marketWsUrl,
                 onMarks = { list -> _marks.update { it + list.associateBy { m -> m.symbol } } },
                 connector = connector,
                 onState = { s -> _state.value = s },
@@ -331,7 +331,7 @@ class LiveFeed(
         }
         if (client != null) {
             val us = UserStream(
-                baseUrl = env.wsUrl,
+                urlFor = env::userStreamUrl,
                 client = client,
                 onEvent = { _events.tryEmit(it) },
                 onResyncNeeded = { _resync.tryEmit(Unit) },
@@ -355,5 +355,5 @@ class LiveFeed(
     }
 
     fun openKlineStream(env: Env, symbol: String, interval: String, onTick: (KlineTick) -> Unit): Job =
-        scope.launch { KlineStream(env.wsUrl, symbol, interval, onTick, connector).run() }
+        scope.launch { KlineStream(env.marketWsUrl, symbol, interval, onTick, connector).run() }
 }

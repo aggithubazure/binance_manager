@@ -9,9 +9,23 @@ import kotlinx.serialization.json.Json
 import java.util.Base64
 import java.util.UUID
 
-enum class Env(val label: String, val restUrl: String, val wsUrl: String) {
-    MAINNET("Mainnet", "https://fapi.binance.com", "wss://fstream.binance.com"),
-    TESTNET("Testnet", "https://testnet.binancefuture.com", "wss://stream.binancefuture.com"),
+/**
+ * [marketWsUrl] is the base for `<base>/ws/<stream>` market streams (kline, markPrice...).
+ * Mainnet legacy `wss://fstream.binance.com/ws` was retired on 2026-04-23: market data lives under `/market`,
+ * user data under `/private`. Testnet is kept on its legacy host.
+ */
+enum class Env(val label: String, val restUrl: String, val marketWsUrl: String, private val privateWsUrl: String?) {
+    MAINNET("Mainnet", "https://fapi.binance.com", "wss://fstream.binance.com/market", "wss://fstream.binance.com/private"),
+    TESTNET("Testnet", "https://testnet.binancefuture.com", "wss://stream.binancefuture.com", null),
+    ;
+
+    /** User data stream URL for a listenKey (never log it). */
+    fun userStreamUrl(listenKey: String): String =
+        if (privateWsUrl != null) "$privateWsUrl/ws?listenKey=$listenKey&events=$USER_EVENTS" else "$marketWsUrl/ws/$listenKey"
+
+    companion object {
+        const val USER_EVENTS = "ORDER_TRADE_UPDATE/ACCOUNT_UPDATE/ACCOUNT_CONFIG_UPDATE/MARGIN_CALL/ALGO_UPDATE"
+    }
 }
 
 /** Public, non-secret view of a stored key. [maskedKey] is the only representation of the key shown in the UI. */

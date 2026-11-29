@@ -155,8 +155,8 @@ class BinanceClient(
     suspend fun openOrders(symbol: String? = null) = signedGet("/fapi/v1/openOrders", mapOf("symbol" to symbol))
     suspend fun markPrice(symbol: String): String = publicGet("/fapi/v1/premiumIndex", mapOf("symbol" to symbol)).obj().str("markPrice") ?: "0"
     suspend fun premiumIndexAll() = publicGet("/fapi/v1/premiumIndex")
-    suspend fun klines(symbol: String, interval: String, limit: Int = 300) =
-        publicGet("/fapi/v1/klines", mapOf("symbol" to symbol, "interval" to interval, "limit" to limit))
+    suspend fun klines(symbol: String, interval: String, limit: Int = 300, endTime: Long? = null) =
+        publicGet("/fapi/v1/klines", mapOf("symbol" to symbol, "interval" to interval, "limit" to limit, "endTime" to endTime))
 
     suspend fun createListenKey(): String = apiKeyRequest("POST", "/fapi/v1/listenKey").obj().str("listenKey")
         ?: throw BinanceException("Binance không trả về listenKey")

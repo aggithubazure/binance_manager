@@ -25,6 +25,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import com.binancemanager.futures.domain.PendingTpSl
+import com.binancemanager.futures.domain.buildOverlayLines
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,14 +97,12 @@ fun TerminalScreen(vm: TerminalViewModel = koinViewModel()) {
     var modeDialog by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<String?>(null) }
 
-    val lines = buildList {
-        mark?.let { add(ChartLine(it.mark, "Mark", Gold, dashed = false)) }
-        myPositions.forEach { p ->
-            add(ChartLine(p.entryPrice, "Entry ${p.side}", androidx.compose.ui.graphics.Color(0xFF5B9DFF)))
-            if (p.liquidationPrice > 0) add(ChartLine(p.liquidationPrice, "Liq", androidx.compose.ui.graphics.Color(0xFFB36BFF)))
-            p.takeProfit?.let { add(ChartLine(it.stopPrice, "TP", Up)) }
-            p.stopLoss?.let { add(ChartLine(it.stopPrice, "SL", Down)) }
-        }
+    val orders by store.orders.collectAsState()
+    val pendingRev by store.pendingRev.collectAsState()
+    var pendingTpSl by remember { mutableStateOf<List<PendingTpSl>>(emptyList()) }
+    LaunchedEffect(pendingRev, orders) { pendingTpSl = store.pendingTpSl() }
+    val lines = remember(state.symbol, mark?.mark, positions, orders, pendingTpSl) {
+        buildOverlayLines(state.symbol, mark?.mark, positions, orders, pendingTpSl).map { it.toChartLine() }
     }
 
     fun submit(side: String) {
@@ -142,7 +143,13 @@ fun TerminalScreen(vm: TerminalViewModel = koinViewModel()) {
         }
 
         ChipRow(INTERVALS, state.interval, ::intervalLabel, vm::selectInterval)
-        CandleChart(state.candles, lines, decimals)
+        CandleChart(
+            candles = state.candles,
+            lines = lines,
+            decimals = decimals,
+            resetKey = state.symbol + state.interval,
+            onNeedOlder = vm::loadOlder,
+        )
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { leverageDialog = true }, modifier = Modifier.weight(1f)) {
