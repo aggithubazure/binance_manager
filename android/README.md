@@ -68,7 +68,9 @@ cd android
 - Trong form đặt lệnh, mục **TP/SL** nhập theo **Giá** hoặc **ROI%** (ROI tính trên margin: giá = entry × (1 ± ROI/100/đòn bẩy); entry là giá limit/stop, hoặc mark với lệnh Market). TP/SL được kiểm tra đúng phía theo Long/Short.
 - Binance Futures không có lệnh kèm TP/SL. Lệnh Market khớp ngay thì TP/SL (`TAKE_PROFIT_MARKET`/`STOP_MARKET`, `closePosition=true`) được đặt ngay. Lệnh Limit/Stop chưa khớp thì TP/SL được **lưu cục bộ** và tự đặt khi lệnh khớp (qua user data stream hoặc khi đồng bộ lại). Vì vậy app cần đang mở/kết nối; nếu lệnh khớp lúc app tắt, TP/SL sẽ được đặt ở lần mở/đồng bộ tiếp theo.
 - Lệnh chờ: bấm **Sửa / TP-SL** để xem, sửa, đặt hoặc xóa (để trống) TP/SL chờ khớp. Lệnh reduce-only/đóng vị thế và Trailing Stop không hỗ trợ TP/SL kèm theo.
-- Vị thế đang mở: nút **TP/SL** hủy các lệnh `closePosition` cũ rồi đặt mới.
+- Vị thế đang mở: nút **TP/SL** liệt kê `openAlgoOrders`, hủy các lệnh `closePosition` cũ theo `algoId` rồi đặt mới qua `algoOrder`.
+- **Algo Order API**: Binance đã chuyển toàn bộ lệnh điều kiện (`STOP`, `STOP_MARKET`, `TAKE_PROFIT`, `TAKE_PROFIT_MARKET`, `TRAILING_STOP_MARKET`) sang `POST /fapi/v1/algoOrder` (`algoType=CONDITIONAL`, `triggerPrice` thay `stopPrice`, `activatePrice`); gửi chúng tới `/fapi/v1/order` sẽ bị lỗi `-4120`. App đặt mọi lệnh điều kiện qua algo, tab Lệnh chờ gộp `openOrders` + `openAlgoOrders` (id algo = `algoId`), hủy/hủy tất cả gọi cả hai endpoint, và nhận `ALGO_UPDATE` qua user data stream.
+- Binance không có API sửa lệnh algo: **Sửa** lệnh điều kiện = hủy rồi đặt lại (không nguyên tử). Nếu đặt lại thất bại, app báo rõ và cố đặt lại lệnh cũ; hãy kiểm tra lại tab Lệnh chờ.
 
 ## Thông báo khớp lệnh
 
@@ -113,3 +115,4 @@ Không có `keystore.properties` thì bản release không được ký.
 - Chưa chạy trên thiết bị thật / emulator có tăng tốc; chưa thử với Binance thật (Mainnet hoặc Testnet): các luồng đặt lệnh, WebSocket, Keystore và BiometricPrompt chỉ được kiểm tra bằng unit test JVM (HMAC với test vector công khai của Binance, làm tròn, TP/SL, dịch lỗi, chuẩn hóa WS, mã hóa key qua interface) và biên dịch/lint.
 - Giao diện chưa được kiểm tra trực quan trên màn hình thật.
 - Thông báo khớp lệnh chưa chạy trên thiết bị thật: chỉ logic phân loại/khử trùng/định dạng được unit test. Chưa kiểm chứng kênh/âm báo, quyền POST_NOTIFICATIONS, Foreground Service `specialUse`, tự chạy sau reboot, bỏ tối ưu pin, và các quy ước sự kiện Binance (thanh lý `autoclose-`, ADL `adl_autoclose`, hủy/hết hạn lệnh `closePosition`) dựa trên tài liệu.
+- **Algo Order API chưa thử với Binance thật**: tham số/định dạng `POST/DELETE /fapi/v1/algoOrder`, `DELETE /fapi/v1/algoOpenOrders`, `GET /fapi/v1/openAlgoOrders`, `GET /fapi/v1/algoOrder` và sự kiện `ALGO_UPDATE` được lấy từ thư viện chính thức `binance/binance-connector-js` và tài liệu cộng đồng (trang developers.binance.com chặn truy cập tự động), được kiểm tra bằng mock. Chưa rõ Testnet đã hỗ trợ algo chưa; chưa kiểm chứng việc `ORDER_TRADE_UPDATE` của lệnh algo đã kích hoạt có giữ `ot` gốc hay không (app dùng thêm `ALGO_UPDATE` để phân loại TP/SL nên vẫn đúng ở cả hai trường hợp).

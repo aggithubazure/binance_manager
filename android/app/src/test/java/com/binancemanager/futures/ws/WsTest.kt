@@ -75,6 +75,23 @@ class NormalizeTest {
         assertTrue("FILLED" in TERMINAL_ORDER_STATUSES)
     }
 
+    @Test fun `ALGO_UPDATE is normalized into an algo order`() {
+        val ev = normalizeUserEvent(
+            obj(
+                """{"e":"ALGO_UPDATE","T":1750515742297,"E":1750515742303,"o":{"caid":"Q5xaq5EGKgXXa0fD7fs0Ip","aid":2148719,"at":"CONDITIONAL",
+                "o":"TAKE_PROFIT","s":"BNBUSDT","S":"SELL","ps":"BOTH","f":"GTD","q":"0.01","X":"TRIGGERED","ai":"","ap":"0.00000","aq":"0.00",
+                "tp":"750","p":"750","V":"EXPIRE_MAKER","wt":"CONTRACT_PRICE","pP":false,"cp":false,"pr":false,"tt":0,"gtd":1750914000000,"rm":"Reduce Only reject"}}""",
+            ),
+        ) as AlgoUpdate
+        assertEquals(2148719L, ev.order.orderId)
+        assertTrue(ev.order.isAlgo)
+        assertEquals("TAKE_PROFIT", ev.order.type)
+        assertEquals("TRIGGERED", ev.order.status)
+        assertEquals(750.0, ev.order.stopPrice, 1e-9)
+        assertEquals("BNBUSDT", ev.order.symbol)
+        assertEquals("Reduce Only reject", ev.failureReason)
+    }
+
     @Test fun `leverage config update and unknown events`() {
         val lev = normalizeUserEvent(obj("""{"e":"ACCOUNT_CONFIG_UPDATE","E":1,"ac":{"s":"BTCUSDT","l":25}}""")) as LeverageUpdate
         assertEquals(25, lev.leverage)

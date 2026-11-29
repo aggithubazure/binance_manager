@@ -9,6 +9,29 @@ enum class TpSlKind(val orderType: String, val label: String) {
     STOP_LOSS(SL_TYPE, "Stop Loss"),
 }
 
+/** Order types Binance only accepts on the Algo Order API (POST /fapi/v1/order answers -4120). */
+val CONDITIONAL_TYPES = setOf("STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET")
+
+fun isConditionalType(type: String) = type in CONDITIONAL_TYPES
+
+/**
+ * Renames /fapi/v1/order parameters to their /fapi/v1/algoOrder equivalents: stopPrice -> triggerPrice,
+ * activationPrice -> activatePrice, clientOrderId -> clientAlgoId. (Sending stopPrice would be accepted but never trigger.)
+ */
+fun toAlgoParams(params: Map<String, Any?>): Map<String, Any?> {
+    val out = LinkedHashMap<String, Any?>()
+    params.forEach { (k, v) ->
+        when (k) {
+            "stopPrice" -> out["triggerPrice"] = v
+            "activationPrice" -> out["activatePrice"] = v
+            "clientOrderId" -> out["clientAlgoId"] = v
+            "newOrderRespType" -> Unit
+            else -> out[k] = v
+        }
+    }
+    return out
+}
+
 /** TP must be on the profit side of [ref], SL on the loss side. */
 fun validateTpSlDirection(isLong: Boolean, kind: TpSlKind, stop: BigDecimal, ref: BigDecimal, refLabel: String) {
     val wantAbove = (kind == TpSlKind.TAKE_PROFIT) == isLong

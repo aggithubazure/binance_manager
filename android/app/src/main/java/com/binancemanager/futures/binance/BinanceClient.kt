@@ -179,7 +179,24 @@ class BinanceClient(
 
     suspend fun cancelAllOpenOrders(symbol: String) = signedDelete("/fapi/v1/allOpenOrders", mapOf("symbol" to symbol))
 
+    // Conditional orders (STOP, STOP_MARKET, TAKE_PROFIT, TAKE_PROFIT_MARKET, TRAILING_STOP_MARKET) live on the
+    // Algo Order endpoints; /fapi/v1/order rejects them with -4120.
+
+    /** POST /fapi/v1/algoOrder; [params] use the algo names (triggerPrice, activatePrice, clientAlgoId). */
+    suspend fun newAlgoOrder(params: Map<String, Any?>) =
+        signedPost("/fapi/v1/algoOrder", mapOf("algoType" to ALGO_TYPE_CONDITIONAL) + params)
+
+    suspend fun openAlgoOrders(symbol: String? = null) = signedGet("/fapi/v1/openAlgoOrders", mapOf("symbol" to symbol))
+
+    suspend fun cancelAlgoOrder(algoId: Long) = signedDelete("/fapi/v1/algoOrder", mapOf("algoId" to algoId))
+
+    suspend fun cancelAllAlgoOpenOrders(symbol: String) = signedDelete("/fapi/v1/algoOpenOrders", mapOf("symbol" to symbol))
+
+    suspend fun getAlgoOrder(algoId: Long) = signedGet("/fapi/v1/algoOrder", mapOf("algoId" to algoId))
+
     companion object {
+        const val ALGO_TYPE_CONDITIONAL = "CONDITIONAL"
+
         /** Query string with Binance-style value rendering; null values are dropped. */
         fun encodeParams(params: Map<String, Any?>): String = params.entries
             .filter { it.value != null }

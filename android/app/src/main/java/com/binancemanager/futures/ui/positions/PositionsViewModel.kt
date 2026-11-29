@@ -2,6 +2,7 @@ package com.binancemanager.futures.ui.positions
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.binancemanager.futures.binance.lng
 import com.binancemanager.futures.data.TradingStore
 import com.binancemanager.futures.domain.ClosePositionRequest
 import com.binancemanager.futures.domain.OpenOrder
@@ -26,6 +27,8 @@ class PositionsViewModel(val store: TradingStore) : ViewModel() {
 
     fun amend(o: OpenOrder, quantity: BigDecimal, price: BigDecimal) = viewModelScope.launch { store.amendOrder(o, quantity, price) }
 
+    fun amendAlgo(o: OpenOrder, trigger: BigDecimal, quantity: BigDecimal?) = viewModelScope.launch { store.amendAlgoOrder(o, trigger, quantity) }
+
     suspend fun pendingFor(o: OpenOrder): PendingTpSl? =
         store.pendingTpSl().firstOrNull { it.symbol == o.symbol && it.orderId == o.orderId }
 
@@ -35,9 +38,14 @@ class PositionsViewModel(val store: TradingStore) : ViewModel() {
     fun saveOrder(o: OpenOrder, amendLimit: Boolean, quantity: BigDecimal?, price: BigDecimal?, tpSlChanged: Boolean, tp: TpSlSpec?, sl: TpSlSpec?) =
         viewModelScope.launch {
             var target = o
-            if (amendLimit && quantity != null && price != null) {
-                store.amendOrder(o, quantity, price) ?: return@launch
-                target = o.copy(price = price.toDouble())
+            if (amendLimit && price != null && (quantity != null || o.isAlgo)) {
+                if (o.isAlgo) {
+                    val placed = store.amendAlgoOrder(o, price, quantity) ?: return@launch
+                    target = o.copy(orderId = placed.lng("orderId"), stopPrice = price.toDouble())
+                } else {
+                    store.amendOrder(o, quantity!!, price) ?: return@launch
+                    target = o.copy(price = price.toDouble())
+                }
             }
             if (tpSlChanged) store.setOrderTpSl(target, tp, sl)
         }

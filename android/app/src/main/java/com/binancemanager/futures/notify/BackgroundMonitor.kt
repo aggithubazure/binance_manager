@@ -10,6 +10,7 @@ import com.binancemanager.futures.binance.TimeSync
 import com.binancemanager.futures.crypto.DecryptionException
 import com.binancemanager.futures.domain.FuturesService
 import com.binancemanager.futures.domain.PendingTpSlStore
+import com.binancemanager.futures.ws.AlgoUpdate
 import com.binancemanager.futures.ws.OrderUpdate
 import com.binancemanager.futures.ws.SocketConnector
 import com.binancemanager.futures.ws.UserStream
@@ -95,9 +96,12 @@ class BackgroundMonitor(
             onEvent = { ev ->
                 scope.launch {
                     notifier.onUserEvent(who, ev)
-                    if (ev is OrderUpdate && !handledByForeground(acc.id)) {
-                        runCatching { service.applyPendingTpSl(ev.order.symbol, ev.order.orderId, ev.order.status) }
-                            .getOrNull()?.let { notifier.onPendingTpSl(who, it) }
+                    if (!handledByForeground(acc.id)) {
+                        val target = (ev as? OrderUpdate)?.order ?: (ev as? AlgoUpdate)?.order
+                        if (target != null) {
+                            runCatching { service.applyPendingTpSl(target.symbol, target.orderId, target.status) }
+                                .getOrNull()?.let { notifier.onPendingTpSl(who, it) }
+                        }
                     }
                 }
             },

@@ -3,6 +3,7 @@ package com.binancemanager.futures.notify
 import com.binancemanager.futures.account.Env
 import com.binancemanager.futures.domain.OpenOrder
 import com.binancemanager.futures.settings.AppSettings
+import com.binancemanager.futures.ws.AlgoUpdate
 import com.binancemanager.futures.ws.OrderUpdate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -150,6 +151,38 @@ class FillNoticeTest {
         assertTrue(d.firstTime("b"))
         assertTrue(d.firstTime("c"))
         assertTrue(d.firstTime("a"))
+    }
+
+    private fun algo(status: String, type: String = "STOP_MARKET", cp: Boolean = true, actual: Long = 999, reason: String? = null) = AlgoUpdate(
+        eventTime = 1L,
+        order = OpenOrder(
+            orderId = 55, clientOrderId = null, symbol = "BTCUSDT", side = "SELL", type = type, originalType = type, timeInForce = "GTC",
+            status = status, quantity = 0.0, filledQty = 0.0, price = 0.0, avgPrice = 0.0, stopPrice = 60000.0, reduceOnly = false,
+            closePosition = cp, positionSide = "BOTH", workingType = "MARK_PRICE", activationPrice = null, callbackRate = null,
+            updateTime = 1L, isAlgo = true,
+        ),
+        actualOrderId = actual,
+        executedQty = 0.0,
+        failureReason = reason,
+    )
+
+    @Test fun `algo hint makes a triggered conditional fill a TP or SL even when ot is MARKET`() {
+        val fill = update(type = "MARKET", originalType = "MARKET", side = "SELL", closePosition = true, rp = -10.0, orderId = 999)
+        assertEquals(FillKind.CLOSE, classifyOrderUpdate(fill))
+        val hints = AlgoHints()
+        hints.record("a1", algo("TRIGGERED", type = "STOP_MARKET"))
+        assertEquals(FillKind.STOP_LOSS, classifyOrderUpdate(fill, hints.get("a1", 999)))
+        assertNull(hints.get("a2", 999))
+        hints.record("a1", algo("TRIGGERED", type = "TAKE_PROFIT_MARKET", actual = 1000))
+        assertEquals(FillKind.TAKE_PROFIT, classifyOrderUpdate(fill.copy(order = fill.order.copy(orderId = 1000)), hints.get("a1", 1000)))
+    }
+
+    @Test fun `algo NEW and canceled updates produce no notice but rejection does`() {
+        assertNull(noticeFor(algo("NEW", actual = 0), acct))
+        assertNull(noticeFor(algo("CANCELED", actual = 0), acct))
+        assertNull(noticeFor(algo("TRIGGERED"), acct))
+        val n = noticeFor(algo("REJECTED", actual = 0, reason = "Reduce Only reject"), acct)!!
+        assertTrue(n.body.contains("Reduce Only reject"))
     }
 
     @Test fun `per type settings gate categories`() {

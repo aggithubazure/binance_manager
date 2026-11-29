@@ -112,6 +112,27 @@ class BinanceClientTest {
         assertNull(req.requestUrl!!.queryParameter("signature"))
     }
 
+    @Test fun `algo order endpoints use the documented paths and parameters`() = runBlocking {
+        repeat(5) { server.enqueue(MockResponse().setBody("[]")) }
+        val c = client()
+        c.newAlgoOrder(mapOf("symbol" to "BTCUSDT", "side" to "SELL", "type" to "STOP_MARKET", "triggerPrice" to "60000", "closePosition" to true))
+        c.openAlgoOrders("BTCUSDT")
+        c.cancelAlgoOrder(42)
+        c.cancelAllAlgoOpenOrders("BTCUSDT")
+        c.getAlgoOrder(42)
+        val reqs = (1..5).map { server.takeRequest() }
+        assertEquals(listOf("POST", "GET", "DELETE", "DELETE", "GET"), reqs.map { it.method })
+        assertEquals(
+            listOf("/fapi/v1/algoOrder", "/fapi/v1/openAlgoOrders", "/fapi/v1/algoOrder", "/fapi/v1/algoOpenOrders", "/fapi/v1/algoOrder"),
+            reqs.map { it.path!!.substringBefore("?") },
+        )
+        assertEquals("CONDITIONAL", reqs[0].requestUrl!!.queryParameter("algoType"))
+        assertEquals("60000", reqs[0].requestUrl!!.queryParameter("triggerPrice"))
+        assertEquals("42", reqs[2].requestUrl!!.queryParameter("algoId"))
+        assertEquals("BTCUSDT", reqs[3].requestUrl!!.queryParameter("symbol"))
+        assertTrue(reqs.all { it.requestUrl!!.queryParameter("signature") != null })
+    }
+
     @Test fun `credentials toString is masked`() {
         val text = Credentials("vmPUabcdefghijklmnop8k9L", "supersecretsupersecret").toString()
         assertTrue(text.contains("vmPU...8k9L"))

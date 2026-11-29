@@ -21,9 +21,15 @@ import com.binancemanager.futures.R
 import com.binancemanager.futures.data.UiBus
 import com.binancemanager.futures.domain.PendingTpSlOutcome
 import com.binancemanager.futures.settings.AppSettings
+import com.binancemanager.futures.ws.AlgoUpdate
 import com.binancemanager.futures.ws.MarginCall
 import com.binancemanager.futures.ws.OrderUpdate
 import com.binancemanager.futures.ws.UserEvent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Process-wide hints shared by the UI store and the background monitor. */
 object AppVisibility {
@@ -42,6 +48,9 @@ class FillNotifier(
     private val ui: UiBus,
     private val isForeground: () -> Boolean = { AppVisibility.foreground },
     private val deduper: NoticeDeduper = NoticeDeduper(),
+    private val hints: AlgoHints = AlgoHints(),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val hintWaitMs: Long = 1500,
 ) {
     init {
         ensureChannels(context)
@@ -49,9 +58,27 @@ class FillNotifier(
 
     fun onUserEvent(account: NoticeAccount, event: UserEvent) {
         when (event) {
-            is OrderUpdate -> noticeFor(event, account)?.let(::deliver)
+            is OrderUpdate -> onOrderUpdate(event, account)
+            is AlgoUpdate -> {
+                hints.record(account.id, event)
+                noticeFor(event, account)?.let(::deliver)
+            }
             is MarginCall -> deliver(marginCallNotice(event, account))
             else -> Unit
+        }
+    }
+
+    private fun onOrderUpdate(event: OrderUpdate, account: NoticeAccount) {
+        val hint = hints.get(account.id, event.order.orderId)
+        val kind = classifyOrderUpdate(event, hint)
+        if (kind == FillKind.CLOSE && hint == null) {
+            // A triggered TP/SL may reach us before the ALGO_UPDATE naming its type: wait briefly once, then re-check.
+            scope.launch {
+                delay(hintWaitMs)
+                noticeFor(event, account, hints.get(account.id, event.order.orderId))?.let(::deliver)
+            }
+        } else if (kind != null) {
+            deliver(buildFillNotice(event, kind, account))
         }
     }
 

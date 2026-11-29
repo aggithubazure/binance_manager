@@ -330,7 +330,7 @@ private fun OrderCard(o: OpenOrder, mark: Double, vm: PositionsViewModel, priceD
     var pendingTpSl by remember { mutableStateOf<PendingTpSl?>(null) }
     val rev by vm.store.pendingRev.collectAsState()
     val opening = isOpeningOrder(o.side, o.positionSide, o.reduceOnly, o.closePosition) && o.type != "TRAILING_STOP_MARKET"
-    val editable = o.type == "LIMIT" || opening
+    val editable = o.type == "LIMIT" || opening || (o.isAlgo && o.type != "TRAILING_STOP_MARKET")
     LaunchedEffect(o.orderId, rev) { pendingTpSl = if (opening) vm.pendingFor(o) else null }
     val ref = o.refPrice(mark)
     val usdt = if (ref > 0) o.quantity * ref else 0.0
@@ -359,7 +359,7 @@ private fun OrderCard(o: OpenOrder, mark: Double, vm: PositionsViewModel, priceD
             )
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (editable) OutlinedButton(onClick = { amend = true }, Modifier.weight(1f)) { Text(if (o.type == "LIMIT") "Sửa / TP-SL" else "TP/SL") }
+            if (editable) OutlinedButton(onClick = { amend = true }, Modifier.weight(1f)) { Text(if (o.type == "LIMIT" || o.isAlgo) (if (opening) "Sửa / TP-SL" else "Sửa") else "TP/SL") }
             OutlinedButton(onClick = { cancel = true }, Modifier.weight(1f)) { Text("Hủy", color = Down) }
         }
     }
@@ -372,8 +372,11 @@ private fun OrderCard(o: OpenOrder, mark: Double, vm: PositionsViewModel, priceD
 @Composable
 private fun AmendDialog(o: OpenOrder, priceDec: Int, qtyDec: Int, vm: PositionsViewModel, onDismiss: () -> Unit) {
     val isLimit = o.type == "LIMIT"
+    val isAlgoEdit = o.isAlgo && o.type != "TRAILING_STOP_MARKET"
+    val editsPrice = isLimit || isAlgoEdit
+    val editsQty = isLimit || (isAlgoEdit && !o.closePosition)
     val opening = isOpeningOrder(o.side, o.positionSide, o.reduceOnly, o.closePosition) && o.type != "TRAILING_STOP_MARKET"
-    var price by remember { mutableStateOf(fmtPrice(o.price, priceDec)) }
+    var price by remember { mutableStateOf(fmtPrice(if (isAlgoEdit) o.stopPrice else o.price, priceDec)) }
     var coin by remember { mutableStateOf(true) }
     var qty by remember { mutableStateOf(fmtPrice(o.quantity, qtyDec)) }
     var tp by remember { mutableStateOf("") }
@@ -395,19 +398,28 @@ private fun AmendDialog(o: OpenOrder, priceDec: Int, qtyDec: Int, vm: PositionsV
     val p = parseDecimal(price)
     val q = parseDecimal(qty)
     val coinQty = if (coin) q else if (p != null && p.signum() > 0) q?.divide(p, 12, RoundingMode.DOWN) else null
-    val entry = if (isLimit) p else (o.price.takeIf { it > 0 } ?: o.stopPrice.takeIf { it > 0 })?.let { BigDecimal.valueOf(it) }
+    val entry = if (editsPrice && !isAlgoEdit) p else (o.price.takeIf { it > 0 } ?: o.stopPrice.takeIf { it > 0 })?.let { BigDecimal.valueOf(it) }
     val tpSlChanged = opening && (tp != initTp || sl != initSl)
     val tpV = parseDecimal(tp)
     val slV = parseDecimal(sl)
     val tpSlValid = (tp.isBlank() || tpV != null && tpV.signum() > 0) && (sl.isBlank() || slV != null && slV.signum() > 0)
-    val limitValid = !isLimit || (p != null && p.signum() > 0 && coinQty != null && coinQty.signum() > 0)
+    val limitValid = !editsPrice || (p != null && p.signum() > 0 && (!editsQty || (coinQty != null && coinQty.signum() > 0)))
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (isLimit) "Sửa lệnh ${o.symbol}" else "TP/SL lệnh ${o.symbol}") },
+        title = { Text(if (editsPrice) "Sửa lệnh ${o.symbol}" else "TP/SL lệnh ${o.symbol}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-                if (isLimit) {
-                    DecimalField(price, { price = it }, "Giá", Modifier.fillMaxWidth(), suffix = "USDT")
+                if (editsPrice) {
+                    DecimalField(price, { price = it }, if (isAlgoEdit) "Giá kích hoạt" else "Giá", Modifier.fillMaxWidth(), suffix = "USDT")
+                    if (isAlgoEdit) {
+                        Text(
+                            "Binance không cho sửa lệnh điều kiện tại chỗ: app sẽ HỦY lệnh cũ rồi ĐẶT LẠI lệnh mới. " +
+                                "Nếu đặt lại lỗi, app sẽ báo rõ và cố khôi phục lệnh cũ.",
+                            color = TextDim, fontSize = 11.sp,
+                        )
+                    }
+                }
+                if (editsQty) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         DecimalField(qty, { qty = it }, "Khối lượng", Modifier.weight(1f), suffix = if (coin) "coin" else "USDT")
                         OutlinedButton(onClick = {
@@ -444,8 +456,12 @@ private fun AmendDialog(o: OpenOrder, priceDec: Int, qtyDec: Int, vm: PositionsV
             TextButton(
                 onClick = {
                     val spec = { v: BigDecimal? -> v?.let { TpSlSpec(it, wt) } }
-                    val limitChanged = isLimit && p != null && coinQty != null &&
-                        (p.compareTo(BigDecimal.valueOf(o.price)) != 0 || coinQty.compareTo(BigDecimal.valueOf(o.quantity)) != 0)
+                    val qtyChanged = editsQty && coinQty != null && coinQty.compareTo(BigDecimal.valueOf(o.quantity)) != 0
+                    val limitChanged = p != null && when {
+                        isLimit -> p.compareTo(BigDecimal.valueOf(o.price)) != 0 || qtyChanged
+                        isAlgoEdit -> p.compareTo(BigDecimal.valueOf(o.stopPrice)) != 0 || qtyChanged
+                        else -> false
+                    }
                     vm.saveOrder(o, limitChanged, coinQty, p, tpSlChanged, spec(tpV), spec(slV))
                     onDismiss()
                 },

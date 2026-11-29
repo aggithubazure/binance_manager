@@ -49,6 +49,19 @@ data class OrderUpdate(
 
 data class LeverageUpdate(override val eventTime: Long, val symbol: String, val leverage: Int) : UserEvent
 
+/**
+ * ALGO_UPDATE: lifecycle of a conditional order (Algo Order API). [order].orderId is the algoId and
+ * [order].status the algoStatus (NEW, TRIGGERING, TRIGGERED, FINISHED, CANCELED, REJECTED, EXPIRED).
+ * Once triggered, the real order is [actualOrderId] and its fills arrive as ORDER_TRADE_UPDATE.
+ */
+data class AlgoUpdate(
+    override val eventTime: Long,
+    val order: OpenOrder,
+    val actualOrderId: Long,
+    val executedQty: Double,
+    val failureReason: String?,
+) : UserEvent
+
 data class MarginCall(override val eventTime: Long, val crossWalletBalance: Double, val symbols: List<String>) : UserEvent
 
 /** `!markPrice@arr@1s` frame (an array of markPriceUpdate objects) -> compact list. */
@@ -122,11 +135,47 @@ fun normalizeOrderTradeUpdate(event: JsonObject): OrderUpdate {
     )
 }
 
+fun normalizeAlgoUpdate(event: JsonObject): AlgoUpdate {
+    val o = event["o"].obj()
+    val type = o.str("o").orEmpty()
+    val time = o.lng("T").takeIf { it > 0 } ?: event.lng("T").takeIf { it > 0 } ?: event.lng("E")
+    return AlgoUpdate(
+        eventTime = event.lng("E"),
+        order = OpenOrder(
+            orderId = o.lng("aid"),
+            clientOrderId = o.str("caid"),
+            symbol = o.str("s").orEmpty(),
+            side = o.str("S").orEmpty(),
+            type = type,
+            originalType = type,
+            timeInForce = o.str("f"),
+            status = o.str("X").orEmpty(),
+            quantity = o.dbl("q"),
+            filledQty = o.dbl("aq"),
+            price = o.dbl("p"),
+            avgPrice = o.dbl("ap"),
+            stopPrice = o.dbl("tp"),
+            reduceOnly = o.bool("R"),
+            closePosition = o.bool("cp"),
+            positionSide = o.str("ps") ?: "BOTH",
+            workingType = o.str("wt"),
+            activationPrice = null,
+            callbackRate = null,
+            updateTime = time,
+            isAlgo = true,
+        ),
+        actualOrderId = o.lng("ai"),
+        executedQty = o.dbl("aq"),
+        failureReason = o.str("rm")?.takeIf { it.isNotBlank() },
+    )
+}
+
 fun normalizeUserEvent(event: JsonElement): UserEvent? {
     val e = event as? JsonObject ?: return null
     return when (e.str("e")) {
         "ACCOUNT_UPDATE" -> normalizeAccountUpdate(e)
         "ORDER_TRADE_UPDATE" -> normalizeOrderTradeUpdate(e)
+        "ALGO_UPDATE" -> normalizeAlgoUpdate(e)
         "ACCOUNT_CONFIG_UPDATE" -> {
             val c = e["ac"].obj()
             if (c.containsKey("l")) LeverageUpdate(e.lng("E"), c.str("s").orEmpty(), c.lng("l").toInt()) else null

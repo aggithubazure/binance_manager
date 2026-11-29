@@ -3,6 +3,7 @@ package com.binancemanager.futures.notify
 import com.binancemanager.futures.account.Env
 import com.binancemanager.futures.domain.isOpeningOrder
 import com.binancemanager.futures.settings.AppSettings
+import com.binancemanager.futures.ws.AlgoUpdate
 import com.binancemanager.futures.ws.MarginCall
 import com.binancemanager.futures.ws.OrderUpdate
 import java.math.BigDecimal
@@ -50,6 +51,8 @@ data class FillNotice(
     val orderId: Long,
     /** Same key = same occurrence; changes whenever the cumulative filled quantity or the outcome changes. */
     val key: String,
+    /** Extra explanation (e.g. Binance's rejection reason of a conditional order). */
+    val detail: String? = null,
 ) {
     val notional get() = filledQty * price
 
@@ -74,6 +77,10 @@ data class FillNotice(
             append("KL ${plain(totalQty)} $baseAsset")
             if (price > 0) append(" • giá ${plain(price)}")
             if (filledQty > 0) append(" • đã khớp ${plain(filledQty)}")
+        }
+        if (!detail.isNullOrBlank()) {
+            if (isNotEmpty()) append('\n')
+            append("Lý do: $detail")
         }
         if (isNotEmpty()) append('\n')
         append("Tài khoản: ${account.name} (${account.env.label})")
@@ -107,7 +114,7 @@ private val FILL_STATUSES = setOf("FILLED", "PARTIALLY_FILLED")
  * A triggered conditional order turns into a MARKET/LIMIT order but keeps its original type (`ot`),
  * which is what tells a TP from an SL.
  */
-fun classifyOrderUpdate(u: OrderUpdate): FillKind? {
+fun classifyOrderUpdate(u: OrderUpdate, algoHint: String? = null): FillKind? {
     val o = u.order
     val cid = o.clientOrderId.orEmpty()
     val x = u.executionType
@@ -117,7 +124,7 @@ fun classifyOrderUpdate(u: OrderUpdate): FillKind? {
     if (adl && filled) return FillKind.ADL
     if (liquidation && (filled || x == "CALCULATED")) return FillKind.LIQUIDATION
     if (filled) {
-        val orig = o.originalType ?: o.type
+        val orig = algoHint?.takeIf { it in TP_TYPES || it in SL_TYPES } ?: o.originalType ?: o.type
         val opening = isOpeningOrder(o.side, o.positionSide, o.reduceOnly, o.closePosition)
         val closes = !opening || u.realizedPnl != 0.0
         return when {
@@ -159,8 +166,54 @@ fun buildFillNotice(u: OrderUpdate, kind: FillKind, account: NoticeAccount): Fil
     )
 }
 
-fun noticeFor(u: OrderUpdate, account: NoticeAccount): FillNotice? =
-    classifyOrderUpdate(u)?.let { buildFillNotice(u, it, account) }
+fun noticeFor(u: OrderUpdate, account: NoticeAccount, algoHint: String? = null): FillNotice? =
+    classifyOrderUpdate(u, algoHint)?.let { buildFillNotice(u, it, account) }
+
+/**
+ * Conditional (algo) order lifecycle -> notification. TRIGGERING/TRIGGERED/FINISHED are silent here because the
+ * resulting real order reports its fills as ORDER_TRADE_UPDATE (notifying both would duplicate). Only failures are
+ * surfaced: REJECTED always, EXPIRED unless it is protective bookkeeping. User cancels are ignored.
+ */
+fun noticeFor(e: AlgoUpdate, account: NoticeAccount): FillNotice? {
+    val o = e.order
+    val kind = when {
+        o.status == "REJECTED" -> FillKind.REJECTED
+        o.status == "EXPIRED" && !o.closePosition && !o.reduceOnly -> FillKind.EXPIRED
+        else -> return null
+    }
+    return FillNotice(
+        kind = kind,
+        partial = false,
+        account = account,
+        symbol = o.symbol,
+        side = o.side,
+        positionSide = o.positionSide,
+        price = o.stopPrice,
+        filledQty = 0.0,
+        totalQty = o.quantity,
+        realizedPnl = 0.0,
+        orderId = o.orderId,
+        key = "${account.id}|algo${o.orderId}|${kind.name}",
+        detail = e.failureReason,
+    )
+}
+
+/**
+ * Remembers which conditional order type produced a real order: ALGO_UPDATE tells (TRIGGERING/TRIGGERED/FINISHED)
+ * the actual order id, and the later ORDER_TRADE_UPDATE may report the order only as MARKET/LIMIT.
+ */
+class AlgoHints(private val capacity: Int = 200) {
+    private val map = object : LinkedHashMap<String, String>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > capacity
+    }
+
+    fun record(accountId: String, e: AlgoUpdate) {
+        if (e.actualOrderId == 0L || e.order.status !in setOf("TRIGGERING", "TRIGGERED", "FINISHED")) return
+        synchronized(map) { map["$accountId|${e.actualOrderId}"] = e.order.type }
+    }
+
+    fun get(accountId: String, orderId: Long): String? = synchronized(map) { map["$accountId|$orderId"] }
+}
 
 fun marginCallNotice(e: MarginCall, account: NoticeAccount) = FillNotice(
     kind = FillKind.MARGIN_CALL,

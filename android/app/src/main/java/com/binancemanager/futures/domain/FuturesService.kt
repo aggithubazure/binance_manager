@@ -171,7 +171,12 @@ class FuturesService(
 
     suspend fun accountCanTrade(): Boolean = client.account().obj().bool("canTrade")
 
-    suspend fun openOrders(symbol: String? = null): List<OpenOrder> = parseOpenOrders(client.openOrders(symbol))
+    /** Regular open orders plus open algo (conditional) orders; both endpoints are separate on Binance. */
+    suspend fun openOrders(symbol: String? = null): List<OpenOrder> = coroutineScope {
+        val regular = async { parseOpenOrders(client.openOrders(symbol)) }
+        val algo = async { parseAlgoOrders(client.openAlgoOrders(symbol)) }
+        (regular.await() + algo.await()).sortedByDescending { it.updateTime }
+    }
 
     suspend fun positions(symbol: String? = null, openOrders: List<OpenOrder>? = null): List<Position> = coroutineScope {
         val risk = async { client.positionRisk(symbol) }
@@ -322,7 +327,7 @@ class FuturesService(
             "newOrderRespType" to "RESULT",
         )
         val order = audited("ORDER_CREATE", req.symbol, mapOf("params" to params), summary = ::orderSummary) {
-            client.newOrder(params).obj()
+            submitOrder(params)
         }!!
 
         var tp: JsonObject? = null
@@ -363,7 +368,19 @@ class FuturesService(
         return audited(
             "ORDER_CREATE", symbol, mapOf("params" to params, "kind" to kind.name, "parent_order_id" to parentOrderId),
             summary = ::orderSummary,
-        ) { client.newOrder(params).obj() }!!
+        ) { submitOrder(params) }!!
+    }
+
+    /**
+     * Sends [params] (built with /fapi/v1/order names) to the right endpoint: conditional types go to the Algo Order API,
+     * and the answer is normalised to the order shape (orderId = algoId, stopPrice = triggerPrice, status = algoStatus).
+     */
+    private suspend fun submitOrder(params: Map<String, Any?>): JsonObject =
+        if (isConditionalType(params["type"] as? String ?: "")) algoAsOrderJson(client.newAlgoOrder(toAlgoParams(params)).obj())
+        else client.newOrder(params).obj()
+
+    private suspend fun cancelOne(symbol: String, o: OpenOrder) {
+        if (o.isAlgo) client.cancelAlgoOrder(o.orderId) else client.cancelOrder(symbol, o.orderId)
     }
 
     /** Modify a LIMIT order's price/quantity (Binance PUT /fapi/v1/order). */
@@ -378,9 +395,69 @@ class FuturesService(
         }!!
     }
 
-    suspend fun cancelOrder(symbol: String, orderId: Long) {
-        audited("ORDER_CANCEL", symbol, mapOf("order_id" to orderId)) { client.cancelOrder(symbol, orderId) }
+    suspend fun cancelOrder(symbol: String, orderId: Long, isAlgo: Boolean = false) {
+        audited("ORDER_CANCEL", symbol, mapOf("order_id" to orderId, "algo" to isAlgo)) {
+            if (isAlgo) client.cancelAlgoOrder(orderId) else client.cancelOrder(symbol, orderId)
+        }
         pending.remove(accountId, symbol, orderId)
+    }
+
+    /**
+     * Edits a conditional (algo) order. The Algo API has no amend endpoint, so this cancels the order and places it again
+     * with the new trigger price / quantity. If the re-placement fails, the original order is restored on a best-effort
+     * basis and the failure is reported explicitly.
+     */
+    suspend fun amendAlgoOrder(o: OpenOrder, triggerPrice: BigDecimal, quantity: BigDecimal?): JsonObject {
+        require(o.isAlgo) { "Không phải lệnh điều kiện." }
+        if (o.type == "TRAILING_STOP_MARKET") throw OrderValidationException("Lệnh trailing stop không sửa được, hãy hủy và đặt lại.", "INVALID_REQUEST")
+        val r = rules.getTradableRules(o.symbol, env)
+        val trigger = normalizePrice(r, triggerPrice, "Giá kích hoạt")
+        val qty = if (o.closePosition) null else normalizeQuantity(r, quantity ?: BigDecimal.valueOf(o.quantity), o.type in MARKET_LOT_TYPES)
+        fun build(trig: BigDecimal, q: BigDecimal?) = linkedMapOf<String, Any?>(
+            "symbol" to o.symbol,
+            "side" to o.side,
+            "type" to o.type,
+            "quantity" to q,
+            "price" to o.price.takeIf { it > 0 && o.type in LIMIT_TIF_TYPES }?.let { BigDecimal.valueOf(it) },
+            "stopPrice" to trig,
+            "timeInForce" to o.timeInForce.takeIf { o.type in LIMIT_TIF_TYPES },
+            "reduceOnly" to if (o.reduceOnly && !o.closePosition) true else null,
+            "positionSide" to o.positionSide.takeIf { it == "LONG" || it == "SHORT" },
+            "closePosition" to if (o.closePosition) true else null,
+            "workingType" to o.workingType,
+        )
+        val params = build(trigger, qty)
+        return audited("ORDER_AMEND", o.symbol, mapOf("params" to params, "old_algo_id" to o.orderId), summary = ::orderSummary) {
+            try {
+                client.cancelAlgoOrder(o.orderId)
+            } catch (e: BinanceApiException) {
+                if (e.code !in BinanceErrors.ALREADY_GONE_CODES) throw e
+                throw OrderValidationException("Lệnh điều kiện #${o.orderId} đã được kích hoạt hoặc bị hủy, không thể sửa.", "ORDER_GONE")
+            }
+            val placed = try {
+                submitOrder(params)
+            } catch (e: BinanceException) {
+                val restored = try {
+                    submitOrder(build(BigDecimal.valueOf(o.stopPrice), o.quantity.takeIf { !o.closePosition }?.let { BigDecimal.valueOf(it) }))
+                    true
+                } catch (_: BinanceException) {
+                    false
+                }
+                throw OrderValidationException(
+                    "Đã hủy lệnh cũ nhưng đặt lại lệnh mới thất bại (${e.userMessage}). " +
+                        if (restored) "Lệnh cũ đã được đặt lại như ban đầu." else "Lệnh cũ CHƯA được khôi phục, hãy kiểm tra và đặt lại thủ công.",
+                    "AMEND_REPLACE_FAILED",
+                )
+            }
+            migratePending(o.symbol, o.orderId, placed.lng("orderId"))
+            placed
+        }!!
+    }
+
+    private suspend fun migratePending(symbol: String, oldId: Long, newId: Long) {
+        val p = pending.all(accountId).firstOrNull { it.symbol == symbol && it.orderId == oldId } ?: return
+        pending.remove(accountId, symbol, oldId)
+        if (newId != 0L) pending.put(p.copy(orderId = newId))
     }
 
     // --- TP/SL waiting for an entry order ----------------------------------------------------
@@ -432,7 +509,7 @@ class FuturesService(
     suspend fun applyPendingTpSl(symbol: String, orderId: Long, status: String): PendingTpSlOutcome? {
         val p = pending.all(accountId).firstOrNull { it.symbol == symbol && it.orderId == orderId } ?: return null
         return when (status) {
-            in FILLED_STATUSES -> {
+            in FILLED_STATUSES, "FINISHED" -> {
                 pending.remove(accountId, symbol, orderId)
                 try {
                     setPositionTpSl(TpSlRequest(symbol, p.positionSide, p.tpSpec(), p.slSpec()))
@@ -450,6 +527,16 @@ class FuturesService(
         }
     }
 
+    /** Entry orders of type STOP/TAKE_PROFIT are algo orders: when /order does not know the id, ask the Algo API. */
+    private suspend fun algoEntryStatus(p: PendingTpSl): String? = try {
+        client.getAlgoOrder(p.orderId).obj().str("algoStatus")
+    } catch (e: BinanceApiException) {
+        pending.remove(accountId, p.symbol, p.orderId)
+        null
+    } catch (e: BinanceNetworkException) {
+        null
+    }
+
     /** Catches fills that happened while the app had no live connection (or before the pending TP/SL was saved). */
     suspend fun reconcilePendingTpSl(open: List<OpenOrder>): List<PendingTpSlOutcome> {
         val results = ArrayList<PendingTpSlOutcome>()
@@ -461,8 +548,7 @@ class FuturesService(
                 try {
                     client.getOrder(p.symbol, p.orderId).obj().str("status")
                 } catch (e: BinanceApiException) {
-                    if (e.code == ORDER_NOT_FOUND) pending.remove(accountId, p.symbol, p.orderId)
-                    null
+                    if (e.code == ORDER_NOT_FOUND) algoEntryStatus(p) else null
                 } catch (e: BinanceNetworkException) {
                     null
                 }
@@ -472,8 +558,12 @@ class FuturesService(
         return results
     }
 
+    /** Cancels both the regular and the algo (conditional) open orders of [symbol]. */
     suspend fun cancelAllOrders(symbol: String) {
-        audited("ORDER_CANCEL_ALL", symbol, emptyMap()) { client.cancelAllOpenOrders(symbol) }
+        audited("ORDER_CANCEL_ALL", symbol, emptyMap()) {
+            client.cancelAllOpenOrders(symbol)
+            client.cancelAllAlgoOpenOrders(symbol)
+        }
     }
 
     /** Cancels every open order, symbol by symbol; a failure on one symbol does not stop the others. */
@@ -540,7 +630,7 @@ class FuturesService(
             val existing = openOrders(req.symbol)
             for (o in ordersToReplace(existing, req.symbol, pos.positionSide, replaceKinds)) {
                 try {
-                    client.cancelOrder(req.symbol, o.orderId)
+                    cancelOne(req.symbol, o)
                 } catch (e: BinanceApiException) {
                     if (e.code !in BinanceErrors.ALREADY_GONE_CODES) throw e
                 }
@@ -549,7 +639,7 @@ class FuturesService(
             val placed = HashMap<TpSlKind, JsonObject>()
             for ((kind, spec, stop) in newOrders) {
                 val params = closeConditionalParams(req.symbol, closingSide, pos.positionSide, kind, stop, spec.workingType, spec.priceProtect)
-                val order = client.newOrder(params).obj()
+                val order = submitOrder(params)
                 placed[kind] = order
                 placedIds += order.lng("orderId")
             }

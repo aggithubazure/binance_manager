@@ -8,6 +8,7 @@ import com.binancemanager.futures.binance.BinanceClient
 import com.binancemanager.futures.binance.ExchangeInfoRepository
 import com.binancemanager.futures.binance.OrderValidationException
 import com.binancemanager.futures.binance.RulesStore
+import com.binancemanager.futures.binance.lng
 import com.binancemanager.futures.binance.TimeSync
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -37,19 +38,29 @@ private fun order(id: Long, type: String, side: String, closePosition: Boolean, 
     """{"orderId":$id,"symbol":"BTCUSDT","side":"$side","type":"$type","origType":"$type","status":"NEW","origQty":"0.01","executedQty":"0",
     "price":"$price","avgPrice":"0","stopPrice":"$stop","reduceOnly":false,"closePosition":$closePosition,"positionSide":"$ps","workingType":"MARK_PRICE","updateTime":1}"""
 
+/** An entry of GET /fapi/v1/openAlgoOrders as documented (orderType, triggerPrice, algoStatus...). */
+private fun algoOrder(id: Long, type: String, side: String, closePosition: Boolean, trigger: String, ps: String = "BOTH", qty: String = "0.000") =
+    """{"algoId":$id,"clientAlgoId":"c$id","algoType":"CONDITIONAL","orderType":"$type","symbol":"BTCUSDT","side":"$side","positionSide":"$ps",
+    "timeInForce":"GTC","quantity":"$qty","algoStatus":"NEW","actualOrderId":"","actualPrice":"0.00000","triggerPrice":"$trigger","price":"0.000000",
+    "workingType":"MARK_PRICE","closePosition":$closePosition,"priceProtect":false,"reduceOnly":false,"createTime":1,"updateTime":1,"triggerTime":0}"""
+
+private val CONDITIONAL = setOf("STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET")
+
 class FuturesServiceTest {
     private lateinit var server: MockWebServer
     private val requests = CopyOnWriteArrayList<RecordedRequest>()
     private val audits = CopyOnWriteArrayList<AuditRecord>()
     private var positionRisk = riskRow("0.010", "BOTH")
-    private var openOrders = "[" + listOf(
-        order(11, "TAKE_PROFIT_MARKET", "SELL", true, "70000"),
-        order(12, "STOP_MARKET", "SELL", true, "60000"),
-        order(13, "LIMIT", "BUY", false, price = "50000"),
+    private var openOrders = "[" + order(13, "LIMIT", "BUY", false, price = "50000") + "]"
+    private var openAlgoOrders = "[" + listOf(
+        algoOrder(11, "TAKE_PROFIT_MARKET", "SELL", true, "70000"),
+        algoOrder(12, "STOP_MARKET", "SELL", true, "60000"),
     ).joinToString(",") + "]"
     private var cancelResponse: () -> MockResponse = { MockResponse().setBody("""{"orderId":0,"status":"CANCELED"}""") }
+    private var algoCancelResponse: () -> MockResponse = { MockResponse().setBody("""{"algoId":0,"clientAlgoId":"x","code":"200","msg":"success"}""") }
     private var placeStatus = "FILLED"
     private var getOrderStatus = "FILLED"
+    private var algoPlaceResponse: ((RecordedRequest) -> MockResponse)? = null
     private val pendingStore = InMemoryPendingTpSlStore()
 
     private fun riskRow(amt: String, ps: String) =
@@ -67,9 +78,23 @@ class FuturesServiceTest {
                         path == "/fapi/v1/premiumIndex" -> MockResponse().setBody("""{"symbol":"BTCUSDT","markPrice":"65000.00"}""")
                         path == "/fapi/v2/positionRisk" -> MockResponse().setBody(positionRisk)
                         path == "/fapi/v1/openOrders" -> MockResponse().setBody(openOrders)
+                        path == "/fapi/v1/openAlgoOrders" -> MockResponse().setBody(openAlgoOrders)
+                        path == "/fapi/v1/algoOrder" && request.method == "DELETE" -> algoCancelResponse()
+                        path == "/fapi/v1/algoOrder" && request.method == "GET" ->
+                            MockResponse().setBody("""{"algoId":${request.requestUrl!!.queryParameter("algoId")},"symbol":"BTCUSDT","algoStatus":"${algoGetStatus}"}""")
+                        path == "/fapi/v1/algoOrder" && request.method == "POST" -> algoPlaceResponse?.invoke(request) ?: MockResponse().setBody(
+                            """{"algoId":${100 + requests.size},"clientAlgoId":"x","algoType":"CONDITIONAL","orderType":"${request.requestUrl!!.queryParameter("type")}",
+                            "symbol":"BTCUSDT","side":"${request.requestUrl!!.queryParameter("side")}","algoStatus":"NEW","triggerPrice":"${request.requestUrl!!.queryParameter("triggerPrice")}",
+                            "workingType":"MARK_PRICE","closePosition":${request.requestUrl!!.queryParameter("closePosition") == "true"},"createTime":1}""",
+                        )
+                        path == "/fapi/v1/algoOpenOrders" && request.method == "DELETE" -> MockResponse().setBody("""{"code":200,"msg":"The operation of cancel all open order is done."}""")
+                        path == "/fapi/v1/allOpenOrders" && request.method == "DELETE" -> MockResponse().setBody("""{"code":200,"msg":"The operation of cancel all open order is done."}""")
                         path == "/fapi/v1/order" && request.method == "DELETE" -> cancelResponse()
                         path == "/fapi/v1/order" && request.method == "GET" ->
                             MockResponse().setBody("""{"orderId":${request.requestUrl!!.queryParameter("orderId")},"symbol":"BTCUSDT","status":"$getOrderStatus"}""")
+                        // what Binance answers when a conditional type is sent to the old endpoint
+                        path == "/fapi/v1/order" && request.method == "POST" && request.q("type") in CONDITIONAL ->
+                            MockResponse().setResponseCode(400).setBody("""{"code":-4120,"msg":"Order type not supported for this endpoint. Please use the Algo Order API endpoints instead."}""")
                         path == "/fapi/v1/order" && request.method == "POST" ->
                             MockResponse().setBody("""{"orderId":${100 + requests.size},"symbol":"BTCUSDT","status":"$placeStatus"}""")
                         else -> MockResponse().setResponseCode(404).setBody("""{"code":-1,"msg":"unexpected $path"}""")
@@ -79,6 +104,8 @@ class FuturesServiceTest {
             start()
         }
     }
+
+    private var algoGetStatus = "NEW"
 
     @After fun tearDown() = server.shutdown()
 
@@ -95,29 +122,191 @@ class FuturesServiceTest {
     private fun mutating() = requests.filter { it.method != "GET" }
     private fun RecordedRequest.q(name: String) = requestUrl!!.queryParameter(name)
 
-    @Test fun `replacing take profit cancels only the old TP then places the new one`() = runBlocking {
+    @Test fun `replacing take profit cancels only the old TP then places the new one via the algo api`() = runBlocking {
         service().setPositionTpSl(TpSlRequest("BTCUSDT", takeProfit = TpSlSpec(BigDecimal("70000.07"))))
         val m = mutating()
         assertEquals(listOf("DELETE", "POST"), m.map { it.method })
-        assertEquals("11", m[0].q("orderId"))
+        assertEquals("/fapi/v1/algoOrder", m[0].path!!.substringBefore("?"))
+        assertEquals("11", m[0].q("algoId"))
+        assertNull(m[0].q("orderId"))
+        assertEquals("/fapi/v1/algoOrder", m[1].path!!.substringBefore("?"))
+        assertEquals("CONDITIONAL", m[1].q("algoType"))
         assertEquals("TAKE_PROFIT_MARKET", m[1].q("type"))
-        assertEquals("70000", m[1].q("stopPrice").let { BigDecimal(it).stripTrailingZeros().toPlainString() })
+        assertEquals("70000", m[1].q("triggerPrice").let { BigDecimal(it).stripTrailingZeros().toPlainString() })
+        assertNull(m[1].q("stopPrice"))
         assertEquals("SELL", m[1].q("side"))
         assertEquals("true", m[1].q("closePosition"))
+        assertEquals("MARK_PRICE", m[1].q("workingType"))
         assertNull(m[1].q("positionSide"))
         assertNull(m[1].q("quantity"))
+        assertNull(m[1].q("newOrderRespType"))
+    }
+
+    @Test fun `open orders merge regular and algo orders with algoId and triggerPrice`() = runBlocking {
+        val orders = service().openOrders("BTCUSDT")
+        assertEquals(setOf(11L, 12L, 13L), orders.map { it.orderId }.toSet())
+        val tp = orders.single { it.orderId == 11L }
+        assertTrue(tp.isAlgo)
+        assertEquals("TAKE_PROFIT_MARKET", tp.type)
+        assertEquals(70000.0, tp.stopPrice, 0.0)
+        assertTrue(tp.closePosition)
+        assertFalse(orders.single { it.orderId == 13L }.isAlgo)
+    }
+
+    @Test fun `positions show tp and sl taken from algo orders`() = runBlocking {
+        val p = service().positions("BTCUSDT").single()
+        assertEquals(70000.0, p.takeProfit!!.stopPrice, 0.0)
+        assertEquals(60000.0, p.stopLoss!!.stopPrice, 0.0)
+        assertEquals(11L, p.takeProfit!!.orderId)
+    }
+
+    @Test fun `conditional order types are never sent to the legacy order endpoint`() = runBlocking {
+        for (type in listOf("STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET")) {
+            requests.clear()
+            val limit = type == "STOP" || type == "TAKE_PROFIT"
+            service().placeOrder(
+                OrderRequest(
+                    "BTCUSDT", "BUY", type, quantity = BigDecimal("0.01"), stopPrice = BigDecimal("66000"),
+                    price = if (limit) BigDecimal("66100") else null, workingType = "MARK_PRICE",
+                ),
+            )
+            val post = mutating().single()
+            assertEquals(type, "/fapi/v1/algoOrder", post.path!!.substringBefore("?"))
+            assertEquals(type, post.q("type"))
+            assertEquals("66000", BigDecimal(post.q("triggerPrice")).stripTrailingZeros().toPlainString())
+            assertNull(post.q("stopPrice"))
+            assertEquals(if (limit) "GTC" else null, post.q("timeInForce"))
+        }
+    }
+
+    @Test fun `trailing stop uses activatePrice and callbackRate on the algo api`() = runBlocking {
+        service().placeOrder(
+            OrderRequest(
+                "BTCUSDT", "SELL", "TRAILING_STOP_MARKET", quantity = BigDecimal("0.01"), reduceOnly = true,
+                activationPrice = BigDecimal("66000"), callbackRate = BigDecimal("1.5"),
+            ),
+        )
+        val post = mutating().single()
+        assertEquals("/fapi/v1/algoOrder", post.path!!.substringBefore("?"))
+        assertEquals("CONDITIONAL", post.q("algoType"))
+        assertEquals("66000", BigDecimal(post.q("activatePrice")).stripTrailingZeros().toPlainString())
+        assertNull(post.q("activationPrice"))
+        assertEquals("1.5", post.q("callbackRate"))
+    }
+
+    @Test fun `algo rejection is surfaced with the translated message`() = runBlocking {
+        algoPlaceResponse = { MockResponse().setResponseCode(400).setBody("""{"code":-4045,"msg":"Reach max stop order limit."}""") }
+        try {
+            service().placeOrder(OrderRequest("BTCUSDT", "BUY", "STOP_MARKET", quantity = BigDecimal("0.01"), stopPrice = BigDecimal("66000")))
+            fail()
+        } catch (e: com.binancemanager.futures.binance.BinanceApiException) {
+            assertEquals(-4045, e.code)
+        }
+    }
+
+    @Test fun `cancelling an algo order uses algoId on the algo endpoint`() = runBlocking {
+        service().cancelOrder("BTCUSDT", 11, isAlgo = true)
+        val m = mutating().single()
+        assertEquals("/fapi/v1/algoOrder", m.path!!.substringBefore("?"))
+        assertEquals("DELETE", m.method)
+        assertEquals("11", m.q("algoId"))
+    }
+
+    @Test fun `cancel all hits both the regular and the algo endpoints`() = runBlocking {
+        service().cancelAllOrders("BTCUSDT")
+        val paths = mutating().map { it.path!!.substringBefore("?") }
+        assertEquals(listOf("/fapi/v1/allOpenOrders", "/fapi/v1/algoOpenOrders"), paths)
+        assertTrue(mutating().all { it.q("symbol") == "BTCUSDT" })
+    }
+
+    @Test fun `bulk cancel covers symbols that only have algo orders`() = runBlocking {
+        openOrders = "[]"
+        val result = service().cancelAllOpenOrders()
+        assertEquals(1, result.total)
+        assertTrue(mutating().any { it.path!!.startsWith("/fapi/v1/algoOpenOrders") })
+    }
+
+    @Test fun `amending an algo order cancels it and places the new one`() = runBlocking {
+        val svc = service()
+        val o = svc.openOrders("BTCUSDT").single { it.orderId == 12L }
+        svc.amendAlgoOrder(o, BigDecimal("59000.04"), null)
+        val m = mutating()
+        assertEquals(listOf("DELETE", "POST"), m.map { it.method })
+        assertEquals("12", m[0].q("algoId"))
+        assertEquals("STOP_MARKET", m[1].q("type"))
+        assertEquals("59000", BigDecimal(m[1].q("triggerPrice")).stripTrailingZeros().toPlainString())
+        assertEquals("true", m[1].q("closePosition"))
+        assertNull(m[1].q("quantity"))
+    }
+
+    @Test fun `failed re-placement after an algo amend is reported and the old order restored`() = runBlocking {
+        val svc = service()
+        val o = svc.openOrders("BTCUSDT").single { it.orderId == 12L }
+        var calls = 0
+        algoPlaceResponse = {
+            if (++calls == 1) MockResponse().setResponseCode(400).setBody("""{"code":-2021,"msg":"Order would immediately trigger."}""")
+            else MockResponse().setBody("""{"algoId":900,"orderType":"STOP_MARKET","algoStatus":"NEW","triggerPrice":"60000"}""")
+        }
+        try {
+            svc.amendAlgoOrder(o, BigDecimal("66000"), null)
+            fail()
+        } catch (e: OrderValidationException) {
+            assertEquals("AMEND_REPLACE_FAILED", e.code)
+            assertTrue(e.message!!.contains("đặt lại lệnh mới thất bại"))
+            assertTrue(e.message!!.contains("khôi phục") || e.message!!.contains("đặt lại như ban đầu"))
+        }
+        val posts = mutating().filter { it.method == "POST" }
+        assertEquals(2, posts.size)
+        assertEquals("60000", BigDecimal(posts[1].q("triggerPrice")).stripTrailingZeros().toPlainString())
+    }
+
+    @Test fun `pending tp and sl follow an amended algo entry order to its new id`() = runBlocking {
+        val svc = service()
+        val entry = parseOpenOrderForTest(500).copy(type = "STOP_MARKET", originalType = "STOP_MARKET", stopPrice = 66000.0, price = 0.0, isAlgo = true)
+        svc.setOrderTpSl(entry, TpSlSpec(BigDecimal("70000")), null)
+        val placed = svc.amendAlgoOrder(entry, BigDecimal("66500"), BigDecimal("0.01"))
+        val saved = pendingStore.all("acc1").single()
+        assertEquals(placed.lng("orderId"), saved.orderId)
+    }
+
+    @Test fun `pending tp and sl of an algo entry are applied when the algo order finishes`() = runBlocking {
+        val svc = service()
+        val entry = parseOpenOrderForTest(500).copy(type = "STOP_MARKET", originalType = "STOP_MARKET", stopPrice = 66000.0, price = 0.0, isAlgo = true)
+        svc.setOrderTpSl(entry, TpSlSpec(BigDecimal("70000")), null)
+        requests.clear()
+        val outcome = svc.applyPendingTpSl("BTCUSDT", 500, "FINISHED")!!
+        assertTrue(outcome.applied)
+        assertTrue(mutating().any { it.method == "POST" && it.path!!.startsWith("/fapi/v1/algoOrder") && it.q("type") == "TAKE_PROFIT_MARKET" })
+    }
+
+    @Test fun `reconcile asks the algo api when an entry id is unknown to the order endpoint`() = runBlocking {
+        val svc = service()
+        val entry = parseOpenOrderForTest(500).copy(type = "STOP_MARKET", originalType = "STOP_MARKET", stopPrice = 66000.0, price = 0.0, isAlgo = true)
+        svc.setOrderTpSl(entry, TpSlSpec(BigDecimal("70000")), null)
+        server.dispatcher.let { d ->
+            val inner = d
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    if (request.path!!.startsWith("/fapi/v1/order") && request.method == "GET")
+                        MockResponse().setResponseCode(400).setBody("""{"code":-2013,"msg":"Order does not exist."}""")
+                    else inner.dispatch(request)
+            }
+        }
+        algoGetStatus = "FINISHED"
+        val results = svc.reconcilePendingTpSl(emptyList())
+        assertEquals(listOf(true), results.map { it.applied })
     }
 
     @Test fun `cancel flags remove existing orders without placing new ones`() = runBlocking {
         service().setPositionTpSl(TpSlRequest("BTCUSDT", cancelStopLoss = true))
         val m = mutating()
         assertEquals(listOf("DELETE"), m.map { it.method })
-        assertEquals("12", m[0].q("orderId"))
+        assertEquals("12", m[0].q("algoId"))
     }
 
     @Test fun `limit orders are never cancelled by tpsl replacement`() = runBlocking {
         service().setPositionTpSl(TpSlRequest("BTCUSDT", takeProfit = TpSlSpec(BigDecimal("71000")), stopLoss = TpSlSpec(BigDecimal("59000"))))
-        assertEquals(setOf("11", "12"), mutating().filter { it.method == "DELETE" }.map { it.q("orderId") }.toSet())
+        assertEquals(setOf("11", "12"), mutating().filter { it.method == "DELETE" }.map { it.q("algoId") }.toSet())
     }
 
     @Test fun `wrong side take profit is rejected before anything is cancelled`() = runBlocking {
@@ -132,6 +321,7 @@ class FuturesServiceTest {
 
     @Test fun `already gone cancel errors are ignored`() = runBlocking {
         cancelResponse = { MockResponse().setResponseCode(400).setBody("""{"code":-2011,"msg":"Unknown order sent."}""") }
+        algoCancelResponse = cancelResponse
         service().setPositionTpSl(TpSlRequest("BTCUSDT", takeProfit = TpSlSpec(BigDecimal("71000"))))
         assertEquals(listOf("DELETE", "POST"), mutating().map { it.method })
     }

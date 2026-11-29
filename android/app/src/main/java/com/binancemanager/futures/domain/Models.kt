@@ -85,6 +85,8 @@ data class OpenOrder(
     val activationPrice: Double?,
     val callbackRate: Double?,
     val updateTime: Long,
+    /** Conditional order living on the Algo Order API; [orderId] is then the algoId and cancelling uses DELETE /fapi/v1/algoOrder. */
+    val isAlgo: Boolean = false,
 ) {
     /** Reference price used to value an order in USDT: limit price, else trigger price, else [mark]. */
     fun refPrice(mark: Double): Double = when {
@@ -167,6 +169,37 @@ fun parseOpenOrder(o: JsonObject): OpenOrder = OpenOrder(
 )
 
 fun parseOpenOrders(arr: JsonElement): List<OpenOrder> = arr.arr().mapNotNull { (it as? JsonObject)?.let(::parseOpenOrder) }
+
+/**
+ * Algo (conditional) order -> the order-shaped object the rest of the app understands:
+ * algoId becomes orderId, orderType -> type, triggerPrice -> stopPrice, algoStatus -> status.
+ */
+fun algoAsOrderJson(a: JsonObject): JsonObject = JsonObject(
+    buildMap {
+        a.forEach { (k, v) -> put(k, v) }
+        put("orderId", JsonPrimitive(a.lng("algoId")))
+        put("clientOrderId", JsonPrimitive(a.str("clientAlgoId").orEmpty()))
+        val type = a.str("orderType") ?: a.str("type").orEmpty()
+        put("type", JsonPrimitive(type))
+        put("origType", JsonPrimitive(type))
+        put("status", JsonPrimitive(a.str("algoStatus") ?: "NEW"))
+        put("origQty", JsonPrimitive(a.str("quantity") ?: "0"))
+        put("executedQty", JsonPrimitive("0"))
+        put("avgPrice", JsonPrimitive(a.str("actualPrice") ?: "0"))
+        put("stopPrice", JsonPrimitive(a.str("triggerPrice") ?: "0"))
+        put("updateTime", JsonPrimitive(if (a.lng("updateTime") > 0) a.lng("updateTime") else a.lng("createTime")))
+        put("priceRate", JsonPrimitive(a.str("callbackRate") ?: a.str("priceRate") ?: "0"))
+        put("algo", JsonPrimitive(true))
+    },
+)
+
+fun parseAlgoOrder(a: JsonObject): OpenOrder = parseOpenOrder(algoAsOrderJson(a)).copy(isAlgo = true)
+
+/** Body of GET /fapi/v1/openAlgoOrders: a bare array (older docs wrapped it as {"orders": [...]}). */
+fun parseAlgoOrders(body: JsonElement): List<OpenOrder> {
+    val items = (body as? JsonObject)?.get("orders") ?: body
+    return items.arr().mapNotNull { (it as? JsonObject)?.let(::parseAlgoOrder) }
+}
 
 fun isAttachedTpSl(order: OpenOrder, type: String) = order.type == type && order.closePosition
 

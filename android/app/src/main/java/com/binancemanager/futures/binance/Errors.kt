@@ -114,6 +114,7 @@ object BinanceErrors {
         -4087 to "Chỉ lệnh ReduceOnly mới được phép với cặp giao dịch này.",
         -4088 to "Không được đặt lệnh khi cặp giao dịch đang giới hạn giao dịch.",
         -4104 to "Loại hợp đồng không hợp lệ.",
+        -4120 to "Binance yêu cầu đặt lệnh điều kiện (Stop/TP/SL/Trailing) qua Algo Order API. Hãy cập nhật ứng dụng lên phiên bản mới nhất.",
         -4131 to "Giá tốt nhất của đối thủ không thỏa điều kiện PERCENT_PRICE của sàn.",
         -4135 to "Lệnh Stop không hợp lệ với vị thế hiện tại.",
         -4137 to "Giá đóng vị thế không hợp lệ.",

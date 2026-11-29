@@ -30,6 +30,7 @@ import com.binancemanager.futures.notify.NoticeAccount
 import com.binancemanager.futures.settings.AppSettings
 import com.binancemanager.futures.settings.SettingsRepository
 import com.binancemanager.futures.ws.AccountUpdate
+import com.binancemanager.futures.ws.AlgoUpdate
 import com.binancemanager.futures.ws.ConnState
 import com.binancemanager.futures.ws.LeverageUpdate
 import com.binancemanager.futures.ws.LiveFeed
@@ -243,12 +244,26 @@ class TradingStore(
                     }
                 }
                 _orders.update { list ->
-                    val rest = list.filterNot { it.orderId == o.orderId }
+                    val rest = list.filterNot { !it.isAlgo && it.orderId == o.orderId }
                     when {
                         o.status in TERMINAL_ORDER_STATUSES -> rest
                         o.status == "NEW" || o.status == "PARTIALLY_FILLED" -> (rest + o).sortedByDescending { it.updateTime }
                         else -> list
                     }
+                }
+                _session.value.account?.let { acc -> notifier?.onUserEvent(NoticeAccount(acc.id, acc.name, acc.env), event) }
+            }
+            is AlgoUpdate -> {
+                val o = event.order
+                _session.value.service?.let { service ->
+                    scope.launch {
+                        service.applyPendingTpSl(o.symbol, o.orderId, o.status)?.let(::reportPending)
+                        bumpPending()
+                    }
+                }
+                _orders.update { list ->
+                    val rest = list.filterNot { it.isAlgo && it.orderId == o.orderId }
+                    if (o.status == "NEW") (rest + o).sortedByDescending { it.updateTime } else rest
                 }
                 _session.value.account?.let { acc -> notifier?.onUserEvent(NoticeAccount(acc.id, acc.name, acc.env), event) }
             }
@@ -323,7 +338,11 @@ class TradingStore(
     suspend fun amendOrder(o: OpenOrder, quantity: BigDecimal, price: BigDecimal) =
         act(true, { "Đã sửa lệnh #${o.orderId}" }) { it.amendOrder(o.symbol, o.orderId, o.side, quantity, price) }
 
-    suspend fun cancelOrder(o: OpenOrder) = act(true, { "Đã hủy lệnh #${o.orderId}" }) { it.cancelOrder(o.symbol, o.orderId) }
+    /** Algo orders cannot be modified in place: cancel + re-place (see [FuturesService.amendAlgoOrder]). */
+    suspend fun amendAlgoOrder(o: OpenOrder, trigger: BigDecimal, quantity: BigDecimal?) =
+        act(true, { "Đã sửa lệnh điều kiện ${o.symbol} (hủy và đặt lại)" }) { it.amendAlgoOrder(o, trigger, quantity) }
+
+    suspend fun cancelOrder(o: OpenOrder) = act(true, { "Đã hủy lệnh #${o.orderId}" }) { it.cancelOrder(o.symbol, o.orderId, o.isAlgo) }
 
     suspend fun cancelAllOrders(symbol: String) = act(true, { "Đã hủy tất cả lệnh $symbol" }) { it.cancelAllOrders(symbol) }
 
