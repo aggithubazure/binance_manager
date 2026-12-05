@@ -3,12 +3,13 @@
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useStore } from "@/store/useStore";
-import { dir, initMargin } from "@/lib/calc";
-import { cn, fmt, num, sg } from "@/lib/utils";
+import { dir } from "@/lib/calc";
+import { cn, fmt, num } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogClose, DialogContent, DialogFooter } from "@/components/ui/dialog";
 import { Field, Kv } from "@/components/ui/field";
 import { SymCell } from "./sym-cell";
+import { PnlRow, FeeNote } from "./pnl-row";
 
 export function TpSlDialog({ id, onClose }: { id: string; onClose: () => void }) {
   const p = useStore((s) => s.positions.find((x) => x.id === id));
@@ -21,10 +22,8 @@ export function TpSlDialog({ id, onClose }: { id: string; onClose: () => void })
   if (!p) return null;
   const d = dir(p);
   const mark = markData?.mark ?? p.mark;
-  const margin = initMargin(p);
   const roiOf = (v: number) => (((v - p.entry) / p.entry) * p.lev * d * 100).toFixed(2);
   const priceOf = (r: number) => (p.entry * (1 + (d * r) / 100 / p.lev)).toFixed(dp);
-  const pnlOf = (v: number) => (v - p.entry) * p.size * d;
 
   // ROI is derived from price on open; edits on either field keep the other in sync
   const tpROI = tp.roi || (num(tp.price) ? roiOf(num(tp.price)) : "");
@@ -36,7 +35,6 @@ export function TpSlDialog({ id, onClose }: { id: string; onClose: () => void })
   else if (slV && (d > 0 ? slV >= mark : slV <= mark)) err = `SL phải ${d > 0 ? "thấp" : "cao"} hơn Mark Price.`;
   else if (slV && p.liq > 0 && (d > 0 ? slV <= p.liq : slV >= p.liq)) err = "SL nằm sau giá thanh lý — sẽ bị thanh lý trước khi kích hoạt.";
 
-  const est = (v: number) => (v ? `${sg(pnlOf(v))} USDT (${sg(margin ? (pnlOf(v) / margin) * 100 : 0)}%)` : "—");
   const onPrice = (set: typeof setTp) => (v: string) => set({ price: v, roi: num(v) ? roiOf(num(v)) : "" });
   // A TP is always a gain and an SL always a loss, whatever sign is typed in the ROI box
   const onRoi = (set: typeof setTp, kind: "tp" | "sl") => (v: string) => {
@@ -66,7 +64,7 @@ export function TpSlDialog({ id, onClose }: { id: string; onClose: () => void })
               <Field label="Giá" inputMode="decimal" value={tp.price} onChange={(e) => onPrice(setTp)(e.target.value)} autoFocus />
               <Field label="ROI" suffix="%" inputMode="decimal" value={tpROI} onChange={(e) => onRoi(setTp, "tp")(e.target.value)} />
             </div>
-            <div className="mt-1.5 flex justify-between text-[11.5px] text-mut"><span>Lãi dự kiến</span><b className="num text-up">{est(tpV)}</b></div>
+            <PnlRow label="Lãi/lỗ dự kiến tại TP" kind="tp" isLong={d > 0} entry={p.entry} price={tpV} qty={p.size} lev={p.lev} />
           </div>
           <div>
             <span className="mb-1.5 block text-xs font-medium text-dn">Stop Loss</span>
@@ -74,8 +72,9 @@ export function TpSlDialog({ id, onClose }: { id: string; onClose: () => void })
               <Field label="Giá" inputMode="decimal" value={sl.price} onChange={(e) => onPrice(setSl)(e.target.value)} />
               <Field label="ROI" suffix="%" inputMode="decimal" value={slROI} onChange={(e) => onRoi(setSl, "sl")(e.target.value)} />
             </div>
-            <div className="mt-1.5 flex justify-between text-[11.5px] text-mut"><span>Lỗ dự kiến</span><b className="num text-dn">{est(slV)}</b></div>
+            <PnlRow label="Lãi/lỗ dự kiến tại SL" kind="sl" isLong={d > 0} entry={p.entry} price={slV} qty={p.size} lev={p.lev} />
           </div>
+          <FeeNote />
           <div className="flex justify-between text-[11.5px] text-mut"><span>Liq. Price</span><b className="num liq">{p.liq > 0 ? fmt(p.liq, dp) : "—"}</b></div>
           <div className="text-[11.5px] text-mut">Để trống giá TP/SL để hủy lệnh TP/SL tương ứng.</div>
           <div className={cn("text-xs text-dn", !err && "hidden")} role="alert">{err}</div>

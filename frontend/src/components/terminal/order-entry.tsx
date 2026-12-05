@@ -5,6 +5,8 @@ import { ChevronDown, Loader2, TriangleAlert } from "lucide-react";
 import { useActiveAccount, useStore, type EntryForm } from "@/store/useStore";
 import { acctMetrics } from "@/lib/calc";
 import { getUnit, setUnit } from "@/lib/qty";
+import { checkTpSl } from "@/lib/tpsl";
+import { PnlRow, FeeNote } from "./pnl-row";
 import { clamp, cn, fmt, num, sg } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/switch";
@@ -138,9 +140,9 @@ export function OrderEntry() {
 
   const tp = num(f.tp);
   const sl = num(f.sl);
-  const d = tp > p || (sl && sl < p) ? 1 : -1;
-  const e = (x: number) => (x - p) * coin * d;
-  const pnlTxt = (x: number) => `${sg(e(x))} USDT · ${sg(cost ? (e(x) / cost) * 100 : 0)}%`;
+  // Side is inferred from where the TP/SL sit relative to the entry price (both Buy/Sell buttons share this box)
+  const isLong = tp ? tp > p : sl ? sl < p : true;
+  const sideIssue = f.tpMode === "price" ? checkTpSl(isLong, tp, sl, p, "giá vào lệnh") : null;
   const ph = last ? fmt(last, dp) : "0.00";
 
   return (
@@ -226,8 +228,10 @@ export function OrderEntry() {
             <Field label="SL" labelClass="text-dn" inputMode="decimal" placeholder={f.tpMode === "price" ? "Stop Loss" : "ROI %"} suffix={f.tpMode === "price" ? "USDT" : "%"} value={f.sl} onChange={(e) => set({ sl: e.target.value })} />
             {f.tpMode === "price" ? (
               <>
-                <Est k={`TP dự kiến (${d > 0 ? "Long" : "Short"})`}><b className="num text-up">{tp ? pnlTxt(tp) : "—"}</b></Est>
-                <Est k="SL dự kiến"><b className="num text-dn">{sl ? pnlTxt(sl) : "—"}</b></Est>
+                <PnlRow label={`TP dự kiến (${isLong ? "Long" : "Short"})`} kind="tp" isLong={isLong} entry={p} price={tp} qty={coin} lev={lev} />
+                <PnlRow label="SL dự kiến" kind="sl" isLong={isLong} entry={p} price={sl} qty={coin} lev={lev} />
+                {sideIssue && <span role="alert" className="text-[11.5px] text-dn">{sideIssue.title}: {sideIssue.msg}</span>}
+                <FeeNote />
               </>
             ) : (
               <>
@@ -238,6 +242,7 @@ export function OrderEntry() {
                     {tp ? <span className="text-up">{sg((tp / 100) * cost)}</span> : "—"} / {sl ? <span className="text-dn">{sg((-Math.abs(sl) / 100) * cost)}</span> : "—"} USDT
                   </b>
                 </Est>
+                <FeeNote />
               </>
             )}
           </>

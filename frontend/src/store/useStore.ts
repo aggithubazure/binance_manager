@@ -127,8 +127,8 @@ interface State {
   placeOrder: (a: PlaceArgs) => Promise<boolean>;
   editTpSl: (id: string, tp: number, sl: number) => Promise<boolean>;
   removeCond: (id: string, kind: "tp" | "sl") => Promise<boolean>;
-  closeMarket: (id: string) => Promise<boolean>;
-  closeLimit: (id: string, pct: number, price: number) => Promise<boolean>;
+  closeMarket: (id: string, qty?: number) => Promise<boolean>;
+  closeLimit: (id: string, price: number, qty: number) => Promise<boolean>;
   closeAll: () => Promise<boolean>;
   cancelAll: () => Promise<boolean>;
   cancelOrder: (id: number) => Promise<boolean>;
@@ -857,29 +857,41 @@ export const useStore = create<State>()(
         }
         return ok;
       },
-      closeMarket: async (id) => {
+      closeMarket: async (id, qty) => {
         const acct = needAcct();
         const p = findPos(id);
         if (!acct || !p) return false;
+        const partial = !!qty && qty < p.size;
         const ok = await run("close:" + id, "Đóng vị thế thất bại", () =>
-          futuresApi.closePosition(acct, { symbol: p.sym, position_side: psArg(p), type: "MARKET", percent: "100" }),
+          futuresApi.closePosition(acct, {
+            symbol: p.sym,
+            position_side: psArg(p),
+            type: "MARKET",
+            ...(partial ? { quantity: dstr(qty!) } : { percent: "100" }),
+          }),
         );
-        if (ok) get().toast("ok", "Đã gửi lệnh đóng vị thế (Market)", p.sym);
+        if (ok) get().toast("ok", "Đã gửi lệnh đóng vị thế (Market)", partial ? `${p.sym} · ${dstr(qty!)}` : p.sym);
         return ok;
       },
-      closeLimit: async (id, pct, price) => {
+      closeLimit: async (id, price, qty) => {
         const acct = needAcct();
         const p = findPos(id);
         if (!acct || !p) return false;
-        if (pct <= 0 || pct > 100 || price <= 0) {
-          get().toast("er", "Giá trị không hợp lệ", "Kiểm tra giá và % khối lượng (0–100).");
+        if (qty <= 0 || qty > p.size * (1 + 1e-9) || price <= 0) {
+          get().toast("er", "Giá trị không hợp lệ", "Kiểm tra giá và số lượng đóng (không vượt quá vị thế).");
           return false;
         }
         const ok = await run("close:" + id, "Đặt lệnh đóng Limit thất bại", () =>
-          futuresApi.closePosition(acct, { symbol: p.sym, position_side: psArg(p), type: "LIMIT", percent: dstr(pct), price: dstr(price) }),
+          futuresApi.closePosition(acct, {
+            symbol: p.sym,
+            position_side: psArg(p),
+            type: "LIMIT",
+            ...(qty >= p.size ? { percent: "100" } : { quantity: dstr(qty) }),
+            price: dstr(price),
+          }),
         );
         if (ok) {
-          get().toast("ok", "Đặt lệnh đóng Limit", `${p.sym} · ${pct}% @ ${fmt(price, dpOf(p.sym))}`);
+          get().toast("ok", "Đặt lệnh đóng Limit", `${p.sym} · ${dstr(Math.min(qty, p.size))} @ ${fmt(price, dpOf(p.sym))}`);
           set((s) => void (s.tab = "orders"));
         }
         return ok;

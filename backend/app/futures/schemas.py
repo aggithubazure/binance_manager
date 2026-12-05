@@ -137,6 +137,8 @@ class ClosePositionRequest(SymbolModel):
     position_side: PositionSide | None = None
     type: Literal["MARKET", "LIMIT"] = "MARKET"
     percent: Decimal = Field(default=Decimal("100"), gt=0, le=100)
+    # Exact coin quantity to close; takes precedence over percent (floored to stepSize, capped by the position size)
+    quantity: Decimal | None = Field(default=None, gt=0)
     price: Decimal | None = Field(default=None, gt=0)
 
     @model_validator(mode="after")

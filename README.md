@@ -98,7 +98,7 @@ All routes live under `/api/futures/{account_id}` (account UUID from `/api/accou
 | PUT | `/orders/{order_id}` | modify LIMIT order (`PUT /fapi/v1/order`): `{symbol, side, quantity, price}` |
 | DELETE | `/orders/{order_id}?symbol=` , `/orders?symbol=` | cancel one / cancel all of a symbol |
 | POST | `/positions/tpsl` | cancels the position's existing closePosition TP/SL of the kinds being replaced, then places new ones; `cancel_take_profit` / `cancel_stop_loss` remove without replacing; `position_side` required in hedge mode when both sides are open |
-| POST | `/positions/close` | `{symbol, type: MARKET\|LIMIT, percent, price}` — reduce-only (not sent in hedge mode, where `positionSide` bounds the order) |
+| POST | `/positions/close` | `{symbol, type: MARKET\|LIMIT, percent \| quantity, price}` — reduce-only (not sent in hedge mode, where `positionSide` bounds the order). `quantity` (coin) takes precedence over `percent`, is floored to stepSize and rejected with `CLOSE_QTY_TOO_HIGH` if above the position size |
 | POST | `/positions/close-all` | market-closes every open position; returns `{total, closed, failed, results[]}` |
 
 Exchange rules (`/api/exchange-info`, JWT): `GET ?testnet=&trading_only=`, `GET /{symbol}`, `POST /refresh`. Rules are loaded from `/fapi/v1/exchangeInfo` at startup (`EXCHANGE_INFO_LOAD_ON_STARTUP`), refreshed every `EXCHANGE_INFO_REFRESH_SECONDS` (0 disables) and lazily on first use / unknown symbol. Prices are rounded **down** to `tickSize`, quantities to `stepSize` (`Decimal`, never float), then `minPrice/maxPrice`, `minQty/maxQty` (market lot size for market-type orders) and `minNotional` are checked locally before anything is sent.

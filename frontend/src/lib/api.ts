@@ -296,7 +296,7 @@ export const futuresApi = {
       cancel_stop_loss?: boolean;
     },
   ) => request("POST", `${f(id)}/positions/tpsl`, { body: b }),
-  closePosition: (id: string, b: { symbol: string; position_side?: string; type: "MARKET" | "LIMIT"; percent: string; price?: string }) =>
+  closePosition: (id: string, b: { symbol: string; position_side?: string; type: "MARKET" | "LIMIT"; percent?: string; quantity?: string; price?: string }) =>
     request("POST", `${f(id)}/positions/close`, { body: b }),
   closeAll: (id: string) => request("POST", `${f(id)}/positions/close-all`),
 };

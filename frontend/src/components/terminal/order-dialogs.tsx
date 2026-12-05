@@ -11,6 +11,7 @@ import { checkQty, floorPrice, floorQty, getUnit, qtyText, setUnit, type AmountU
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogClose, DialogContent, DialogFooter } from "@/components/ui/dialog";
 import { Field, Kv, Seg } from "@/components/ui/field";
+import { PnlRow, FeeNote } from "./pnl-row";
 
 export function ModifyOrderDialog({ id, onClose }: { id: number; onClose: () => void }) {
   const algo = useStore((s) => !!s.orders.find((x) => x.id === id)?.isAlgo);
@@ -95,6 +96,7 @@ function ModifyLimitDialog({ id, onClose }: { id: number; onClose: () => void })
   const pos = useStore((s) => (o ? s.positions.find((p) => p.sym === o.sym && (o.positionSide === "BOTH" || p.positionSide === o.positionSide)) : undefined));
   const modifyOrder = useStore((s) => s.modifyOrder);
   const setPending = useStore((s) => s.setPending);
+  const lev = useStore((s) => (o ? s.lev[o.sym] || 1 : 1));
   const toast = useStore((s) => s.toast);
   const busy = useStore((s) => !!s.busy["modify:" + id]);
   const [price, setPrice] = useState(String(o?.price ?? ""));
@@ -173,6 +175,9 @@ function ModifyLimitDialog({ id, onClose }: { id: number; onClose: () => void })
                   <Field label="Stop Loss" suffix="USDT" inputMode="decimal" placeholder="Giá SL" value={sl} onChange={(e) => setSl(e.target.value)} />
                 </div>
                 <Seg value={wt} onChange={setWt} options={[{ value: "MARK_PRICE", label: "Mark" }, { value: "CONTRACT_PRICE", label: "Last" }]} />
+                <PnlRow label="Lãi/lỗ dự kiến tại TP" kind="tp" isLong={o.side === "buy"} entry={px || o.price} price={num(tp)} qty={coin || o.amt} lev={lev} />
+                <PnlRow label="Lãi/lỗ dự kiến tại SL" kind="sl" isLong={o.side === "buy"} entry={px || o.price} price={num(sl)} qty={coin || o.amt} lev={lev} />
+                <FeeNote />
                 <span className="text-[11.5px] text-mut">
                   Binance không cho gắn TP/SL vào lệnh chưa khớp (cần có vị thế), nên TP/SL được giữ ở trình duyệt và tự gửi khi lệnh khớp. Để trống để xóa.
                 </span>

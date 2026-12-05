@@ -16,7 +16,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Empty } from "@/components/ui/field";
 import { TpSlDialog } from "./tpsl-dialog";
 import { MarginDialog, ModifyOrderDialog } from "./order-dialogs";
-import { CloseLimitPopover } from "./close-limit-popover";
+import { ClosePopover } from "./close-popover";
 
 const useDp = () => {
   const rules = useStore((s) => s.rules);
@@ -32,7 +32,6 @@ function PositionsTable({ onTpSl, onMargin }: { onTpSl: (id: string) => void; on
   const marks = useStore((s) => s.marks);
   const loaded = useStore((s) => s.loaded);
   const busy = useStore((s) => s.busy);
-  const closeMarket = useStore((s) => s.closeMarket);
   const dp = useDp();
   const base = useBase();
   if (!positions.length)
@@ -98,8 +97,8 @@ function PositionsTable({ onTpSl, onMargin }: { onTpSl: (id: string) => void; on
               <td>
                 <div className="flex justify-end gap-0.5">
                   <LinkBtn onClick={() => onTpSl(p.id)}>Edit TP/SL</LinkBtn>
-                  <LinkBtn tone="dn" disabled={!!busy["close:" + p.id]} onClick={() => void closeMarket(p.id)}>Market</LinkBtn>
-                  <CloseLimitPopover position={p} />
+                  <ClosePopover position={p} mode="MARKET" />
+                  <ClosePopover position={p} mode="LIMIT" />
                 </div>
               </td>
             </tr>

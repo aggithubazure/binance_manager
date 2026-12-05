@@ -795,12 +795,22 @@ class FuturesService:
         rules = await self.rules.get_tradable_rules(req.symbol, self.is_testnet)
         market = req.type == "MARKET"
         full = abs(_d(pos["positionAmt"]))
-        quantity = full if req.percent == 100 else normalize_quantity(rules, full * req.percent / 100, market=market)
+        if req.quantity is not None:
+            if req.quantity > full:
+                raise OrderValidationError(
+                    f"Số lượng đóng {fmt_decimal(req.quantity)} lớn hơn vị thế hiện có ({fmt_decimal(full)}).", "CLOSE_QTY_TOO_HIGH"
+                )
+            quantity = full if req.quantity == full else normalize_quantity(rules, req.quantity, market=market)
+        elif req.percent == 100:
+            quantity = full
+        else:
+            quantity = normalize_quantity(rules, full * req.percent / 100, market=market)
+        percent = (quantity / full * 100).quantize(Decimal("0.01")) if req.quantity is not None and full else req.percent
         price = normalize_price(rules, req.price) if req.price is not None else None
         params = self._closing_params(pos, req.type, quantity, price)
-        payload = {"percent": req.percent, "params": params}
+        payload = {"percent": percent, "params": params}
         order = await self._audited("POSITION_CLOSE", req.symbol, payload, lambda: self.client.new_order(params))
-        return {"order": order, "closed_quantity": fmt_decimal(quantity), "percent": fmt_decimal(req.percent)}
+        return {"order": order, "closed_quantity": fmt_decimal(quantity), "percent": fmt_decimal(percent)}
 
     async def close_all_positions(self) -> dict[str, Any]:
         risk = await self.client.get_position_risk()

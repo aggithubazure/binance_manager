@@ -1070,6 +1070,22 @@ async def test_close_percent_limit_short(client, auth_headers, acct, binance, or
     assert p["quantity"] == "0.004" and p["price"] == "64000" and p["reduceOnly"] == "true"
 
 
+async def test_close_exact_quantity(client, auth_headers, acct, binance, order_ids):
+    binance.get(f"{BASE}/fapi/v2/positionRisk").mock(return_value=httpx.Response(200, json=[position(amt="0.0105")]))
+    route = binance.post(f"{BASE}/fapi/v1/order").mock(side_effect=order_ids)
+    resp = await client.post(url(acct, "/positions/close"), json={"symbol": "BTCUSDT", "quantity": "0.0037"}, headers=auth_headers)
+    assert resp.status_code == 200, resp.text
+    p = q(route.calls.last.request)
+    assert p["type"] == "MARKET" and p["quantity"] == "0.003" and p["reduceOnly"] == "true"
+    assert resp.json()["closed_quantity"] == "0.003"
+    resp = await client.post(url(acct, "/positions/close"), json={"symbol": "BTCUSDT", "quantity": "0.0105"}, headers=auth_headers)
+    assert q(route.calls.last.request)["quantity"] == "0.0105"
+    resp = await client.post(url(acct, "/positions/close"), json={"symbol": "BTCUSDT", "quantity": "0.02"}, headers=auth_headers)
+    assert resp.status_code == 422 and resp.json()["code"] == "CLOSE_QTY_TOO_HIGH"
+    resp = await client.post(url(acct, "/positions/close"), json={"symbol": "BTCUSDT", "quantity": "0.0004"}, headers=auth_headers)
+    assert resp.status_code == 422 and resp.json()["code"] == "QUANTITY_TOO_LOW"
+
+
 async def test_close_hedge_position_omits_reduce_only(client, auth_headers, acct, binance, order_ids):
     binance.get(f"{BASE}/fapi/v2/positionRisk").mock(
         return_value=httpx.Response(200, json=[position(amt="0.01", side="LONG"), position(amt="0", side="SHORT")])
