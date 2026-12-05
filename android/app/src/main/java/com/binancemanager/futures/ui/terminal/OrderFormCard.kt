@@ -19,6 +19,7 @@ import com.binancemanager.futures.binance.SymbolRules
 import com.binancemanager.futures.ui.common.ChipRow
 import com.binancemanager.futures.ui.common.DecimalField
 import com.binancemanager.futures.ui.common.SectionCard
+import com.binancemanager.futures.ui.common.TpSlPreviewBlock
 import com.binancemanager.futures.ui.common.fmt
 import com.binancemanager.futures.ui.common.parseDecimal
 import com.binancemanager.futures.ui.theme.Down
@@ -134,6 +135,11 @@ fun OrderFormCard(
                         "Mua/Long: TP > giá vào, SL < giá vào. Bán/Short: ngược lại.",
                     color = TextDim, fontSize = 11.sp,
                 )
+                val previewEntry = form.entryHint ?: mark.takeIf { it > 0 }?.let { BigDecimal.valueOf(it) }
+                orderFormTpSlPreview(form, previewEntry, leverage).forEach { sp ->
+                    TpSlPreviewBlock(sp.lines, sp.title)
+                    sp.notice?.let { Text("⚠ $it", color = Down, fontSize = 11.sp) }
+                }
                 Text(TPSL_NOTE, color = TextDim, fontSize = 11.sp)
             }
         }

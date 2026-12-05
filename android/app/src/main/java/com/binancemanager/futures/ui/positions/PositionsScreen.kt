@@ -44,6 +44,11 @@ import com.binancemanager.futures.domain.PendingTpSl
 import com.binancemanager.futures.domain.Position
 import com.binancemanager.futures.domain.TpSlKind
 import com.binancemanager.futures.domain.TpSlRequest
+import com.binancemanager.futures.domain.estimatePnl
+import com.binancemanager.futures.domain.planClose
+import com.binancemanager.futures.domain.tpSlPreview
+import com.binancemanager.futures.binance.fmt
+import com.binancemanager.futures.ui.common.TpSlPreviewBlock
 import com.binancemanager.futures.domain.TpSlSpec
 import com.binancemanager.futures.domain.isOpeningOrder
 import com.binancemanager.futures.domain.tpSlPriceFromRoi
@@ -184,6 +189,8 @@ private fun TpSlFields(
     decimals: Int,
     tpLabel: String = "Take Profit (để trống = hủy)",
     slLabel: String = "Stop Loss (để trống = hủy)",
+    qty: BigDecimal? = null,
+    ref: BigDecimal? = entry,
 ) {
     var roi by remember { mutableStateOf(false) }
     var tpRoi by remember { mutableStateOf("") }
@@ -216,6 +223,7 @@ private fun TpSlFields(
         if (isLong) "Long: TP phải > giá hiện tại, SL phải < giá hiện tại." else "Short: TP phải < giá hiện tại, SL phải > giá hiện tại.",
         color = TextDim, fontSize = 11.sp,
     )
+    TpSlPreviewBlock(tpSlPreview(isLong, entry, ref, parseDecimal(tp), parseDecimal(sl), qty, leverage))
 }
 
 @Composable
@@ -229,7 +237,8 @@ private fun TpSlDialog(p: Position, mark: Double, decimals: Int, vm: PositionsVi
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text("Entry ${fmtPrice(p.entryPrice, decimals)} • Mark ${fmtPrice(mark, decimals)}", color = TextDim, fontSize = 12.sp)
-                TpSlFields(tp, { tp = it }, sl, { sl = it }, BigDecimal.valueOf(p.entryPrice), p.isLong, p.leverage, decimals)
+                TpSlFields(tp, { tp = it }, sl, { sl = it }, BigDecimal.valueOf(p.entryPrice), p.isLong, p.leverage, decimals,
+                    qty = BigDecimal.valueOf(p.size), ref = BigDecimal.valueOf(mark))
                 ChipRow(listOf("MARK_PRICE", "CONTRACT_PRICE"), wt, { if (it == "MARK_PRICE") "Mark price" else "Last price" }, { wt = it })
                 Text("Lệnh TP/SL cũ sẽ bị hủy rồi đặt lại (closePosition).", fontSize = 12.sp, color = TextDim)
             }
@@ -266,28 +275,86 @@ private fun TpSlDialog(p: Position, mark: Double, decimals: Int, vm: PositionsVi
 @Composable
 private fun CloseDialog(p: Position, mark: Double, decimals: Int, vm: PositionsViewModel, onDismiss: () -> Unit) {
     var market by remember { mutableStateOf(true) }
-    var percent by remember { mutableStateOf(100) }
+    // percent != null: close a % of the position; null: custom amount typed in [amount] (unit remembered in settings)
+    var percent by remember { mutableStateOf<Int?>(100) }
+    var amount by remember { mutableStateOf("") }
     var price by remember { mutableStateOf(fmtPrice(mark, decimals)) }
     var confirm by remember { mutableStateOf(false) }
+    val settings by vm.store.settings.collectAsState()
+    val coinUnit = settings.closeCoinUnit
+    val rules = vm.store.rulesFor(p.symbol)
+    val qtyDec = rules?.qtyDecimals ?: 4
+    val size = BigDecimal.valueOf(p.size)
+    val limitPrice = parseDecimal(price)
+    val refPrice = (if (market) BigDecimal.valueOf(mark) else limitPrice)?.takeIf { it.signum() > 0 }
+    val plan = planClose(rules, size, market, refPrice, percent, parseDecimal(amount), coinUnit)
+    val qty = plan.qty
+    val shown = if (percent != null) {
+        if (qty == null) "" else if (coinUnit) qty.fmt() else refPrice?.let { qty.multiply(it).setScale(2, RoundingMode.DOWN).toPlainString() }.orEmpty()
+    } else {
+        amount
+    }
+    val estimate = estimatePnl(p.isLong, BigDecimal.valueOf(p.entryPrice), refPrice, qty, p.leverage)
+    val ready = qty != null && qty.signum() > 0 && (market || limitPrice != null && limitPrice.signum() > 0)
     val req = ClosePositionRequest(
         p.symbol,
         p.positionSide,
         if (market) "MARKET" else "LIMIT",
-        BigDecimal(percent),
-        if (market) null else parseDecimal(price),
+        BigDecimal(percent ?: 100),
+        if (market) null else limitPrice,
+        quantity = if (percent == null) qty else null,
     )
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Đóng ${p.symbol} (${p.side})") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
                 ChipRow(listOf(true, false), market, { if (it) "Market" else "Limit" }, { market = it })
-                ChipRow(listOf(25, 50, 75, 100), percent, { "$it%" }, { percent = it })
                 if (!market) DecimalField(price, { price = it }, "Giá đóng", Modifier.fillMaxWidth(), suffix = "USDT")
+                Text("Vị thế: ${fmtPrice(p.size, qtyDec)} ${rules?.baseAsset ?: "coin"}", color = TextDim, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(25, 50, 75, 100).forEach { pct ->
+                        OutlinedButton(
+                            onClick = { percent = pct },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(4.dp),
+                            colors = if (percent == pct) ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)) else ButtonDefaults.outlinedButtonColors(),
+                        ) { Text(if (pct == 100) "Max" else "$pct%", fontSize = 12.sp) }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    DecimalField(
+                        shown, { amount = it; percent = null }, "Khối lượng đóng tùy chỉnh", Modifier.weight(1f),
+                        suffix = if (coinUnit) rules?.baseAsset ?: "coin" else "USDT",
+                    )
+                    OutlinedButton(onClick = {
+                        // switch unit and convert what is shown so the size stays the same
+                        val cur = parseDecimal(shown)
+                        if (cur != null && refPrice != null) {
+                            amount = if (coinUnit) cur.multiply(refPrice).setScale(2, RoundingMode.DOWN).toPlainString()
+                            else cur.divide(refPrice, qtyDec.coerceAtLeast(0), RoundingMode.DOWN).toPlainString()
+                            percent = null
+                        }
+                        vm.setCloseCoinUnit(!coinUnit)
+                    }) { Text(if (coinUnit) "→ USDT" else "→ Coin", fontSize = 12.sp) }
+                }
+                if (qty != null && refPrice != null) {
+                    val usdt = qty.multiply(refPrice).setScale(2, RoundingMode.DOWN)
+                    val pctOfPos = if (size.signum() > 0) qty.multiply(BigDecimal(100)).divide(size, 1, RoundingMode.DOWN) else BigDecimal.ZERO
+                    Text("Sẽ đóng ${qty.fmt()} ${rules?.baseAsset ?: "coin"} ≈ ${usdt.toPlainString()} USDT (${pctOfPos.toPlainString()}% vị thế)", fontSize = 12.sp)
+                }
+                estimate?.let {
+                    Text(
+                        "PnL ước tính phần đóng: ${fmtSigned(it.pnl.toDouble())} USDT (${fmtPct(it.roiPct.toDouble())} ROI) - chưa gồm phí",
+                        color = pnlColor(it.pnl.toDouble()), fontSize = 12.sp,
+                    )
+                }
+                plan.error?.let { Text(it, color = Down, fontSize = 12.sp) }
+                Text("Lệnh đóng là reduce-only; khối lượng được làm tròn xuống theo stepSize.", color = TextDim, fontSize = 11.sp)
             }
         },
         confirmButton = {
-            TextButton(onClick = { confirm = true }, enabled = market || req.price != null) { Text("Đóng", color = Down) }
+            TextButton(onClick = { confirm = true }, enabled = ready) { Text("Đóng", color = Down) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy bỏ") } },
         containerColor = Surface2,
@@ -295,7 +362,7 @@ private fun CloseDialog(p: Position, mark: Double, decimals: Int, vm: PositionsV
     if (confirm) {
         ConfirmDialog(
             "Xác nhận đóng vị thế",
-            "Đóng $percent% ${p.symbol} (${p.side}) bằng lệnh ${if (market) "Market" else "Limit @ $price"}?",
+            "Đóng ${if (percent != null) "$percent%" else "${qty?.fmt()} coin"} ${p.symbol} (${p.side}) bằng lệnh ${if (market) "Market" else "Limit @ $price"}?",
             "Xác nhận",
             { vm.close(req); confirm = false; onDismiss() },
             { confirm = false },
@@ -303,7 +370,6 @@ private fun CloseDialog(p: Position, mark: Double, decimals: Int, vm: PositionsV
         )
     }
 }
-
 @Composable
 private fun MarginDialog(p: Position, vm: PositionsViewModel, onDismiss: () -> Unit) {
     var amount by remember { mutableStateOf("") }
@@ -443,6 +509,7 @@ private fun AmendDialog(o: OpenOrder, priceDec: Int, qtyDec: Int, vm: PositionsV
                     TpSlFields(
                         tp, { tp = it }, sl, { sl = it }, entry, o.side == "BUY", leverage, priceDec,
                         tpLabel = "Take Profit (để trống = xóa)", slLabel = "Stop Loss (để trống = xóa)",
+                        qty = coinQty,
                     )
                     ChipRow(listOf("MARK_PRICE", "CONTRACT_PRICE"), wt, { if (it == "MARK_PRICE") "Mark price" else "Last price" }, { wt = it })
                     Text(

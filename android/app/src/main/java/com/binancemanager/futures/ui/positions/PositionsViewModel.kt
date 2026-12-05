@@ -10,10 +10,13 @@ import com.binancemanager.futures.domain.PendingTpSl
 import com.binancemanager.futures.domain.Position
 import com.binancemanager.futures.domain.TpSlRequest
 import com.binancemanager.futures.domain.TpSlSpec
+import com.binancemanager.futures.settings.SettingsRepository
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
 
-class PositionsViewModel(val store: TradingStore) : ViewModel() {
+class PositionsViewModel(val store: TradingStore, private val settingsRepo: SettingsRepository) : ViewModel() {
+    fun setCloseCoinUnit(v: Boolean) = viewModelScope.launch { settingsRepo.setCloseCoinUnit(v) }
+
     fun refresh() = viewModelScope.launch { store.refreshNow() }
 
     fun setTpSl(req: TpSlRequest) = viewModelScope.launch { store.setTpSl(req) }

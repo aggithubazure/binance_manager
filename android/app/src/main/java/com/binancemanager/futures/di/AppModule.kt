@@ -87,7 +87,7 @@ val appModule = module {
     single { TradingStore(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
 
     viewModel { TerminalViewModel(get(), get(), get()) }
-    viewModel { PositionsViewModel(get()) }
+    viewModel { PositionsViewModel(get(), get()) }
     viewModel { DashboardViewModel(get()) }
     viewModel { KeysViewModel(get(), get(), get()) }
     viewModel { SettingsViewModel(get(), get(), get(), get(), get()) }

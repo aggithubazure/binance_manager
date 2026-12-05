@@ -91,6 +91,8 @@ data class ClosePositionRequest(
     val type: String = "MARKET",
     val percent: BigDecimal = BigDecimal(100),
     val price: BigDecimal? = null,
+    /** Custom coin quantity to close; when set it replaces [percent]. */
+    val quantity: BigDecimal? = null,
 )
 
 data class PlaceOrderResult(
@@ -656,17 +658,20 @@ class FuturesService(
     }
 
     suspend fun closePosition(req: ClosePositionRequest): JsonObject {
-        if (req.percent.signum() <= 0 || req.percent > BigDecimal(100)) throw OrderValidationException("Phần trăm đóng phải trong khoảng (0, 100].", "INVALID_PERCENT")
+        if (req.quantity == null && (req.percent.signum() <= 0 || req.percent > BigDecimal(100))) throw OrderValidationException("Phần trăm đóng phải trong khoảng (0, 100].", "INVALID_PERCENT")
         if (req.type == "LIMIT" && req.price == null) throw OrderValidationException("Đóng vị thế bằng LIMIT cần nhập giá.", "INVALID_PRICE")
         val pos = findPosition(req.symbol, req.positionSide)
         val r = rules.getTradableRules(req.symbol, env)
         val market = req.type == "MARKET"
         val full = BigDecimal.valueOf(pos.size)
-        val quantity = if (req.percent.compareTo(BigDecimal(100)) == 0) full
-        else normalizeQuantity(r, full.multiply(req.percent).divide(BigDecimal(100)), market)
         val price = req.price?.let { normalizePrice(r, it) }
+        val quantity = when {
+            req.quantity != null -> resolveCloseQuantity(r, full, req.quantity, market, price ?: BigDecimal.valueOf(pos.markPrice))
+            req.percent.compareTo(BigDecimal(100)) == 0 -> full
+            else -> normalizeQuantity(r, full.multiply(req.percent).divide(BigDecimal(100)), market)
+        }
         val params = closingParams(pos, req.type, quantity, price)
-        return audited("POSITION_CLOSE", req.symbol, mapOf("percent" to req.percent, "params" to params), summary = ::orderSummary) {
+        return audited("POSITION_CLOSE", req.symbol, mapOf("percent" to req.percent, "quantity" to req.quantity, "params" to params), summary = ::orderSummary) {
             client.newOrder(params).obj()
         }!!
     }

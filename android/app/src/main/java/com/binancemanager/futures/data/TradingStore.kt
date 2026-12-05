@@ -365,7 +365,7 @@ class TradingStore(
     suspend fun setTpSl(req: TpSlRequest) = act(true, { "Đã cập nhật TP/SL ${req.symbol}" }) { it.setPositionTpSl(req) }
 
     suspend fun closePosition(req: ClosePositionRequest) =
-        act(true, { "Đã gửi lệnh đóng ${req.symbol} (${req.percent.stripTrailingZeros().toPlainString()}%)" }) { it.closePosition(req) }
+        act(true, { "Đã gửi lệnh đóng ${req.symbol} (${req.quantity?.let { it.stripTrailingZeros().toPlainString() + " coin" } ?: (req.percent.stripTrailingZeros().toPlainString() + "%")})" }) { it.closePosition(req) }
 
     suspend fun closeAll(): BulkResult? = act(true, { bulkMessage("Đóng vị thế", it) }) { it.closeAllPositions() }
 

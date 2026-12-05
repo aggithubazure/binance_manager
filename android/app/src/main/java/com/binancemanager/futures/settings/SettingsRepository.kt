@@ -23,6 +23,7 @@ data class AppSettings(
     val lastSymbol: String = "BTCUSDT",
     val interval: String = "15m",
     val recentSymbols: List<String> = emptyList(),
+    val closeCoinUnit: Boolean = false,
     val backgroundNotify: Boolean = false,
     val bootStart: Boolean = true,
     val notifyEntry: Boolean = true,
@@ -41,6 +42,7 @@ class SettingsRepository(private val context: Context) {
         val lastSymbol = stringPreferencesKey("last_symbol")
         val interval = stringPreferencesKey("interval")
         val recentSymbols = stringPreferencesKey("recent_symbols")
+        val closeCoinUnit = booleanPreferencesKey("close_coin_unit")
         val backgroundNotify = booleanPreferencesKey("bg_notify")
         val bootStart = booleanPreferencesKey("boot_start")
         val notifyEntry = booleanPreferencesKey("notify_entry")
@@ -60,6 +62,7 @@ class SettingsRepository(private val context: Context) {
             lastSymbol = p[K.lastSymbol] ?: d.lastSymbol,
             interval = p[K.interval] ?: d.interval,
             recentSymbols = decodeRecent(p[K.recentSymbols]),
+            closeCoinUnit = p[K.closeCoinUnit] ?: d.closeCoinUnit,
             backgroundNotify = p[K.backgroundNotify] ?: d.backgroundNotify,
             bootStart = p[K.bootStart] ?: d.bootStart,
             notifyEntry = p[K.notifyEntry] ?: d.notifyEntry,
@@ -83,6 +86,7 @@ class SettingsRepository(private val context: Context) {
     suspend fun addRecentSymbol(v: String) = edit {
         it[K.recentSymbols] = encodeRecent(pushRecent(decodeRecent(it[K.recentSymbols]), v))
     }
+    suspend fun setCloseCoinUnit(v: Boolean) = edit { it[K.closeCoinUnit] = v }
     suspend fun setBackgroundNotify(v: Boolean) = edit { it[K.backgroundNotify] = v }
     suspend fun setBootStart(v: Boolean) = edit { it[K.bootStart] = v }
     suspend fun setNotify(category: com.binancemanager.futures.notify.NotifyCategory, v: Boolean) = edit {

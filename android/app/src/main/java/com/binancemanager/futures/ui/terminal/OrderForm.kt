@@ -3,6 +3,10 @@ package com.binancemanager.futures.ui.terminal
 import com.binancemanager.futures.binance.SymbolRules
 import com.binancemanager.futures.domain.OrderRequest
 import com.binancemanager.futures.domain.TpSlKind
+import com.binancemanager.futures.domain.TpSlPreviewLine
+import com.binancemanager.futures.domain.inferIsLong
+import com.binancemanager.futures.domain.tpSlPreview
+import com.binancemanager.futures.domain.usdtToCoin
 import com.binancemanager.futures.domain.TpSlSpec
 import com.binancemanager.futures.domain.tpSlPriceFromRoi
 import com.binancemanager.futures.ui.common.parseDecimal
@@ -69,6 +73,36 @@ fun resolveTpSlInput(text: String, roi: Boolean, kind: TpSlKind, isLong: Boolean
     val e = entry?.takeIf { it.signum() > 0 } ?: throw IllegalArgumentException("Chưa có giá vào lệnh để quy đổi ROI% → giá. Hãy nhập giá thay vì ROI%.")
     return tpSlPriceFromRoi(isLong, kind, e, v, leverage)
         ?: throw IllegalArgumentException("$label: ROI% quá lớn, giá tính ra không hợp lệ.")
+}
+
+/** TP/SL estimate for one possible side of the order (the side is only known once Buy/Sell is pressed, so it may be inferred or both shown). */
+data class SideTpSlPreview(val title: String?, val lines: List<TpSlPreviewLine>, val notice: String? = null)
+
+/**
+ * Live TP/SL estimate for the order form. In price mode the side is inferred from where TP/SL sit relative to [entry];
+ * in ROI mode both Long and Short results are shown. [entry] is the limit/stop price or the mark price for Market.
+ */
+fun orderFormTpSlPreview(f: OrderForm, entry: BigDecimal?, leverage: Int): List<SideTpSlPreview> {
+    if (!f.tpSlActive || entry == null || entry.signum() <= 0) return emptyList()
+    val tpIn = parseDecimal(f.takeProfit)?.takeIf { it.signum() > 0 }
+    val slIn = parseDecimal(f.stopLoss)?.takeIf { it.signum() > 0 }
+    if (tpIn == null && slIn == null) return emptyList()
+    val amount = parseDecimal(f.quantity)?.takeIf { it.signum() > 0 }
+    val qty = amount?.let { if (f.coinUnit) it else usdtToCoin(it, entry) }
+    if (f.tpSlRoi) {
+        return listOf(true, false).map { long ->
+            val tp = tpIn?.let { tpSlPriceFromRoi(long, TpSlKind.TAKE_PROFIT, entry, it, leverage) }
+            val sl = slIn?.let { tpSlPriceFromRoi(long, TpSlKind.STOP_LOSS, entry, it, leverage) }
+            SideTpSlPreview(if (long) "Nếu Mua/Long:" else "Nếu Bán/Short:", tpSlPreview(long, entry, entry, tp, sl, qty, leverage))
+        }
+    }
+    val long = inferIsLong(entry, tpIn, slIn)
+        ?: return if (tpIn != null && slIn != null && (tpIn > entry) == (slIn > entry)) {
+            listOf(SideTpSlPreview(null, emptyList(), "TP và SL cùng nằm một phía so với giá vào: Long cần TP > giá vào > SL, Short cần TP < giá vào < SL."))
+        } else {
+            emptyList()
+        }
+    return listOf(SideTpSlPreview(if (long) "Theo hướng Mua/Long:" else "Theo hướng Bán/Short:", tpSlPreview(long, entry, entry, tpIn, slIn, qty, leverage)))
 }
 
 /** Throws [IllegalArgumentException] with a Vietnamese message when the form is incomplete. */

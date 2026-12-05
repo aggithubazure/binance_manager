@@ -95,6 +95,11 @@ Cài đặt → **Thông báo khớp lệnh**. Thông báo Android (tiếng Vi�
 - Tab **Vị thế** / **Lệnh mở**: chạm vào tên cặp (gạch chân, có mũi tên) để chuyển sang Terminal và xem biểu đồ cặp đó; nút Sửa/Hủy/TP-SL không bị ảnh hưởng.
 - Bộ chọn cặp ở Terminal: để trống ô tìm kiếm thì hiện tối đa 6 cặp xem gần đây (lưu bền trong DataStore, mới nhất lên đầu, không trùng; chọn từ tab Vị thế cũng tính; thiếu thì bổ sung BTC/ETH/BNB/SOL/XRP/DOGE USDT); gõ để tìm thì hiện tối đa 6 kết quả (khớp chính xác → đầu chuỗi → chứa chuỗi; chỉ USDT-M perpetual đang TRADING).
 
+## Đóng vị thế tùy chỉnh và ước tính lời/lỗ TP/SL
+
+- **Đóng vị thế** (Market hoặc Limit, luôn reduce-only): ngoài 25/50/75% có ô nhập khối lượng tùy chỉnh theo **coin hoặc USDT** (nút chuyển đơn vị tự quy đổi, đơn vị được nhớ cho lần sau); **Max** = đóng toàn bộ. USDT quy đổi theo mark (Market) hoặc giá Limit đã nhập; khối lượng làm tròn xuống theo stepSize, kiểm tra minQty/minNotional (đóng toàn bộ vị thế thì được miễn) và không được vượt size vị thế. Hộp thoại hiện ≈ USDT, % vị thế và PnL ước tính của phần đóng.
+- **Ước tính lời/lỗ TP/SL** hiện ngay khi nhập ở form đặt lệnh, hộp thoại Sửa/TP-SL của lệnh mở và hộp thoại TP/SL của vị thế: PnL = (giá TP/SL − giá vào) × khối lượng × (Long +1 / Short −1), kèm % ROI theo đòn bẩy; xanh khi lời, đỏ khi lỗ, cảnh báo khi TP/SL sai phía. Giá vào là entry của vị thế, hoặc giá Limit/Stop (Market: mark) khi lệnh chưa khớp. Ở form đặt lệnh chưa biết Mua hay Bán nên app suy ra hướng từ vị trí TP/SL (hoặc hiện cả Long/Short khi nhập theo ROI%). Ước tính **chưa gồm phí** (taker ~0,05%/chiều).
+
 ## Bảo mật
 
 - API key/secret được mã hóa bằng Android Keystore (AES-256-GCM, key không xuất được khỏi phần cứng/TEE nếu thiết bị hỗ trợ), chỉ lưu trên máy. Secret không bao giờ được log, không hiển thị lại; UI chỉ hiện key đã che (`vmPU...8k9L`).

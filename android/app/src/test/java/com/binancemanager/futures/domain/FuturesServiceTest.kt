@@ -345,6 +345,24 @@ class FuturesServiceTest {
         assertEquals("SHORT", hedge.q("positionSide"))
     }
 
+    @Test fun `custom close quantity is floored to step and sent reduce-only`() = runBlocking {
+        service().closePosition(ClosePositionRequest("BTCUSDT", quantity = BigDecimal("0.0049")))
+        val close = mutating().single()
+        assertEquals("SELL", close.q("side"))
+        assertEquals("0.004", close.q("quantity"))
+        assertEquals("true", close.q("reduceOnly"))
+    }
+
+    @Test fun `custom close quantity above the position is rejected before any order`() = runBlocking {
+        try {
+            service().closePosition(ClosePositionRequest("BTCUSDT", quantity = BigDecimal("0.011")))
+            fail()
+        } catch (e: OrderValidationException) {
+            assertEquals("QUANTITY_EXCEEDS_POSITION", e.code)
+        }
+        assertTrue(mutating().isEmpty())
+    }
+
     @Test fun `usdt amount is converted to a floored coin quantity and price to tick`() = runBlocking {
         val result = service().placeOrder(
             OrderRequest("BTCUSDT", "BUY", "LIMIT", quoteAmount = BigDecimal("1000"), price = BigDecimal("65000.19")),
